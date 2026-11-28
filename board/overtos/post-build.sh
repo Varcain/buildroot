@@ -63,6 +63,16 @@ if [ -x "$STRIP" ]; then
 	"$STRIP" --strip-unneeded "$TARGET"/lib/libuClibc-*.so "$TARGET"/lib/libgcc_s.so.1 "$TARGET"/bin/busybox 2>/dev/null || true
 fi
 
+# libatomic.so.1: iperf3 (and any binary using >32-bit C atomics) links it, but
+# buildroot's copy_toolchain_lib_root does not pull it into the rootfs. Copy the
+# versioned lib from the toolchain into /lib under its SONAME (where ld.so searches,
+# alongside libc.so.0) and strip it (~12 KB).
+LIBATOMIC="$HOST_DIR/arm-buildroot-uclinuxfdpiceabi/lib/libatomic.so.1.2.0"
+if [ -f "$LIBATOMIC" ] && [ ! -e "$TARGET/lib/libatomic.so.1" ]; then
+	cp "$LIBATOMIC" "$TARGET/lib/libatomic.so.1"
+	[ -x "$STRIP" ] && "$STRIP" --strip-unneeded "$TARGET/lib/libatomic.so.1" 2>/dev/null || true
+fi
+
 GCC="$HOST_DIR/bin/arm-buildroot-uclinuxfdpiceabi-gcc"
 PROGS="$(CDPATH= cd -- "$(dirname -- "$0")/progs" 2>/dev/null && pwd)"
 if [ -x "$GCC" ] && [ -n "$PROGS" ]; then
