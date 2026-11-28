@@ -1,0 +1,34 @@
+--- a/demos/music/lv_demo_music_main.c
++++ b/demos/music/lv_demo_music_main.c
+@@ -36,6 +36,12 @@
+ #define DEG_STEP            (180/BAR_CNT)
+ #define BAND_CNT            4
+ #define BAR_PER_BAND_CNT    (BAR_CNT / BAND_CNT)
++/* Largest playback bar radius in the v9.5 spectrum assets (spectrum_2, frame
++ * 362): BAR_REST_RADIUS plus the band contributions. Other LVGL releases may
++ * ship different assets, so they keep the stock extra draw size. */
++#if LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR == 5 && !LV_DEMO_MUSIC_LARGE
++    #define SPECTRUM_PLAY_R_MAX 136
++#endif
+ 
+ /**********************
+  *      TYPEDEFS
+@@ -790,6 +796,18 @@
+     lv_event_code_t code = lv_event_get_code(e);
+ 
+     if(code == LV_EVENT_REFR_EXT_DRAW_SIZE) {
++#ifdef SPECTRUM_PLAY_R_MAX
++        if(!start_anim) {
++            /* Playback bars end at most SPECTRUM_PLAY_R_MAX px from the centre
++             * (x1 + w / 2, y1 + h / 2), so they overhang the object by
++             * R + 1 - ceil(size / 2). The intro bars are longer and keep the
++             * stock size; stop_start_anim() refreshes this when it ends. */
++            lv_obj_t * obj = lv_event_get_target(e);
++            int32_t size = LV_MIN(lv_obj_get_width(obj), lv_obj_get_height(obj));
++            lv_event_set_ext_draw_size(e, SPECTRUM_PLAY_R_MAX + 1 - (size + 1) / 2);
++            return;
++        }
++#endif
+ #if LV_DEMO_MUSIC_LANDSCAPE
+         lv_event_set_ext_draw_size(e, music_width);
+ #else

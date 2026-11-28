@@ -38,6 +38,11 @@ define OVERTOS_LVBENCH_BUILD_CMDS
 	# guest is unprivileged; the coordinator owns the peripheral). Same overlay pattern.
 	cp $(OVERTOS_LVBENCH_PKGDIR)/src/lv_draw_dma2d.c $(@D)/src/draw/dma2d/lv_draw_dma2d.c
 	cp $(OVERTOS_LVBENCH_PKGDIR)/src/ove_dma2d_hal_shim.h $(@D)/src/draw/dma2d/ove_dma2d_hal_shim.h
+	# Shrink the music demo's spectrum redraw area from the whole screen to the
+	# bars. A patch rather than an overlay: restore the pristine file first, since
+	# the rsync keeps the newer patched copy and a second patch would fail.
+	cp $(OVERTOS_LVBENCH_SITE)/demos/music/lv_demo_music_main.c $(@D)/demos/music/
+	patch -d $(@D) -p1 < $(OVERTOS_LVBENCH_PKGDIR)/src/music-spectrum-ext-draw.patch
 	$(MAKE) -C $(@D) -f Makefile.lvbench $(TARGET_CONFIGURE_OPTS) LVGL_DIR=$(@D) \
 		LXP_UAPI_DIR=$(OVERTOS_LVBENCH_LXP_UAPI)
 endef
