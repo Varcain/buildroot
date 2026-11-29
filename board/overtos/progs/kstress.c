@@ -7,7 +7,7 @@
  * hardening every probe must be REJECTED (-EFAULT/-ENOEXEC/-ENOMEM) or CONTAINED (exit 139), with the
  * shell surviving. Each mode exits 0 on PASS so the driver can grade it via `echo $?`.
  *
- * Usage: kstress <ptr|str|udf|div0|rsrc|elf>
+ * Usage: kstress <ptr|str|udf|div0|rsrc|elf|fbmap>
  *   ptr  - getcwd/write/openat each fed a kernel / device / just-past / just-before-region pointer;
  *          access_ok must reject all with -EFAULT (never let the privileged handler deref them).
  *   str  - openat a path with no NUL before the region end; user_strnlen must stop at the region
@@ -16,6 +16,10 @@
  *   div0 - integer divide-by-zero: contained (139) if DIV_0_TRP is on, else benign — either is fine.
  *   rsrc - exhaust the fd table (open in a loop); the limit must return -EMFILE, never a wild fd/OOB.
  *   elf  - execve a non-ELF file; the loader must reject it (kernel survives), never parse OOB/crash.
+ *   fbmap - mmap /dev/fb0 RW; PASS when the mapping is refused. When granted, it reads the word
+ *           just past the end, then the word just before the start, and reports NOT CONTAINED if
+ *           neither read faults. A fault on the first read ends the probe (139), so a fault does
+ *           not prove both sides are bounded.
  */
 #include <unistd.h>
 #include <errno.h>
@@ -24,6 +28,9 @@
 #include <fcntl.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <linux/fb.h>
 
 extern char **environ;
 
@@ -171,6 +178,28 @@ int main(int argc, char **argv)
 		int ok = (errno == ENOEXEC);
 		W(ok ? "[kstress] elf: PASS\n" : "[kstress] elf: FAIL\n");
 		return ok ? 0 : 1;
+	}
+
+	if (!strcmp(mode, "fbmap")) {
+		struct fb_fix_screeninfo fi;
+		int fd = open("/dev/fb0", O_RDWR);
+
+		W("[kstress] fbmap: mmap /dev/fb0 must be refused or contained\n");
+		if (fd < 0 || ioctl(fd, FBIOGET_FSCREENINFO, &fi) < 0) {
+			W("[kstress] fbmap: FAIL (no /dev/fb0)\n");
+			return 1;
+		}
+		volatile uint32_t *fbp =
+			mmap(0, fi.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (fbp == MAP_FAILED) {
+			W("[kstress] fbmap: PASS (refused)\n");
+			return 0;
+		}
+		/* Either access must fault (exit 139) if the grant stops at the framebuffer. */
+		(void)fbp[fi.smem_len / 4];
+		(void)fbp[-1];
+		W("[kstress] fbmap: NOT CONTAINED\n");
+		return 1;
 	}
 
 	W("[kstress] unknown mode\n");
