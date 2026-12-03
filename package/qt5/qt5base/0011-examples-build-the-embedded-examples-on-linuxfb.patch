@@ -1,0 +1,20 @@
+From: oveRTOS
+Date: Wed, 3 Dec 2026 23:00:00 +0100
+Subject: [PATCH] examples: build the embedded examples on linuxfb
+
+The embedded examples (flickable, digiflip, raycasting, lightmaps,
+flightinfo, styleexample) are small-screen touch demos, but their
+project file builds them only with CONFIG embedded or x11, a leftover
+of Qt 4's QWS that no Qt 5 linuxfb build sets.  Build them whenever
+Qt has widgets.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+--- a/examples/embedded/embedded.pro
++++ b/examples/embedded/embedded.pro
+@@ -1,4 +1,4 @@
+-requires(if(embedded|x11):qtHaveModule(gui))
++requires(qtHaveModule(widgets))
+ 
+ TEMPLATE  = subdirs
+ SUBDIRS   = styleexample raycasting flickable digiflip
