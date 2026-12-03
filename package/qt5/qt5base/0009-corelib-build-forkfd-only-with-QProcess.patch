@@ -1,0 +1,27 @@
+From: oveRTOS
+Date: Wed, 3 Dec 2026 19:30:00 +0100
+Subject: [PATCH] corelib: build forkfd only with QProcess
+
+forkfd is QProcess's helper and nothing else uses it, but it was built
+on every Unix.  It calls fork(), which a NOMMU C library such as
+uClibc-ng on FDPIC does not declare, so a build configured with
+-no-feature-process failed in forkfd.c.  Build it only when QProcess is
+enabled.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+ src/corelib/io/io.pri | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/corelib/io/io.pri b/src/corelib/io/io.pri
+--- a/src/corelib/io/io.pri
++++ b/src/corelib/io/io.pri
+@@ -173,7 +173,7 @@
+                 io/qlockfile_unix.cpp \
+                 io/qfilesystemiterator_unix.cpp
+ 
+-        !integrity:!uikit:!rtems {
++        !integrity:!uikit:!rtems:qtConfig(process) {
+             SOURCES += io/forkfd_qt.cpp
+             HEADERS += \
+                      ../3rdparty/forkfd/forkfd.h
