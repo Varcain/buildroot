@@ -1,0 +1,44 @@
+From: oveRTOS
+Date: Thu, 4 Dec 2026 01:30:00 +0100
+Subject: [PATCH] automotive: drop the glow without shader effects
+
+The Imagine automotive example glows its labels and the door warning
+icon with QtGraphicalEffects' Glow, a ShaderEffect.  Qt Quick's
+software renderer cannot draw shader effects, and a layer effect that
+draws nothing hides the item it is applied to.  On the oveRTOS Linux
+personality, where Qt has no OpenGL, the example stopped at
+'module "QtGraphicalEffects" is not installed'.  Show the labels and
+the icon without the glow.
+
+Upstream: Not applicable (oveRTOS-specific, software renderer only)
+---
+--- a/examples/quickcontrols2/imagine/automotive/qml/GlowingLabel.qml
++++ b/examples/quickcontrols2/imagine/automotive/qml/GlowingLabel.qml
+@@ -72,11 +72,6 @@
+         anchors.baseline: root.baseline
+         color: root.color
+ 
+-        layer.enabled: root.glowEnabled
+-        layer.effect: CustomGlow {
+-            color: glowColor
+-        }
+-
+         TextMetrics {
+             id: labelTextMetrics
+             text: label.text
+--- a/examples/quickcontrols2/imagine/automotive/qml/automotive.qml
++++ b/examples/quickcontrols2/imagine/automotive/qml/automotive.qml
+@@ -405,13 +405,6 @@
+                         Image {
+                             source: "qrc:/icons/warning.png"
+                             anchors.horizontalCenter: parent.horizontalCenter
+-
+-                            layer.enabled: true
+-                            layer.effect: CustomGlow {
+-                                spread: 0.2
+-                                samples: 40
+-                                color: colorWarning
+-                            }
+                         }
+ 
+                         GlowingLabel {
