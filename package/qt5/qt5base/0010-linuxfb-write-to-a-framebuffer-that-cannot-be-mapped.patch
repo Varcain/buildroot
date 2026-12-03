@@ -1,0 +1,94 @@
+From: oveRTOS
+Date: Wed, 3 Dec 2026 19:45:00 +0100
+Subject: [PATCH] linuxfb: write to a framebuffer that cannot be mapped
+
+The linuxfb platform maps the framebuffer device and gives up when
+mmap() fails.  A NOMMU system may not be able to map it: the oveRTOS
+Linux personality, for one, grants a device mapping only when its
+memory protection unit can bound it exactly, and refuses otherwise.
+Such a framebuffer still takes write() and pwrite().
+
+When the mapping fails, draw into a buffer in memory instead and write
+the lines each redraw touched to the device.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+diff --git a/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp b/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp
+--- a/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp
++++ b/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp
+@@ -286,6 +286,23 @@
+     ioctl(fd, FBIOBLANK, on ? VESA_POWERDOWN : VESA_NO_BLANKING);
+ }
+ 
++// Write lines of an unmapped framebuffer to the device.
++static void writeFb(int fd, const uchar *data, off_t offset, size_t len)
++{
++    while (len > 0) {
++        const ssize_t n = pwrite(fd, data, len, offset);
++        if (n <= 0) {
++            if (n < 0 && errno == EINTR)
++                continue;
++            qErrnoWarning(errno, "Failed to write the framebuffer");
++            return;
++        }
++        data += n;
++        offset += n;
++        len -= size_t(n);
++    }
++}
++
+ QLinuxFbScreen::QLinuxFbScreen(const QStringList &args)
+     : mArgs(args), mFbFd(-1), mTtyFd(-1), mBlitter(0)
+ {
+@@ -295,7 +312,9 @@
+ QLinuxFbScreen::~QLinuxFbScreen()
+ {
+     if (mFbFd != -1) {
+-        if (mMmap.data)
++        if (mMmap.data && mWriteToFb)
++            free(mMmap.data - mMmap.offset);
++        else if (mMmap.data)
+             munmap(mMmap.data - mMmap.offset, mMmap.size);
+         close(mFbFd);
+     }
+@@ -380,8 +399,13 @@
+     mMmap.size = finfo.smem_len;
+     uchar *data = (unsigned char *)mmap(0, mMmap.size, PROT_READ | PROT_WRITE, MAP_SHARED, mFbFd, 0);
+     if ((long)data == -1) {
+-        qErrnoWarning(errno, "Failed to mmap framebuffer");
+-        return false;
++        // A NOMMU system may not map its framebuffer: draw into memory and
++        // write the changed lines to the device (see doRedraw()).
++        qErrnoWarning(errno, "Failed to mmap framebuffer, writing to it instead");
++        data = static_cast<uchar *>(malloc(mMmap.size));
++        if (!data)
++            return false;
++        mWriteToFb = true;
+     }
+ 
+     mMmap.offset = geometry.y() * mBytesPerLine + geometry.x() * mDepth / 8;
+@@ -416,6 +440,13 @@
+     for (const QRect &rect : touched)
+         mBlitter->drawImage(rect, mScreenImage, rect);
+ 
++    if (mWriteToFb) {
++        for (const QRect &rect : touched) {
++            const int start = rect.y() * mBytesPerLine;
++            writeFb(mFbFd, mMmap.data + start, mMmap.offset + start, rect.height() * mBytesPerLine);
++        }
++    }
++
+     return touched;
+ }
+ 
+diff --git a/src/plugins/platforms/linuxfb/qlinuxfbscreen.h b/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
+--- a/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
++++ b/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
+@@ -75,6 +75,7 @@
+     } mMmap;
+ 
+     QPainter *mBlitter;
++    bool mWriteToFb = false;
+ };
+ 
+ QT_END_NAMESPACE
