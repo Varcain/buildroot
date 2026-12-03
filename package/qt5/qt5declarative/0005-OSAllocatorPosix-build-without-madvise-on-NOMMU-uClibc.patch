@@ -1,0 +1,28 @@
+From: oveRTOS
+Date: Wed, 3 Dec 2026 23:59:00 +0100
+Subject: [PATCH] OSAllocatorPosix: build without madvise on NOMMU uClibc
+
+uClibc declares madvise() and its MADV_* flags only with an MMU, so the
+JavaScript engine's page allocator did not build for a NOMMU target such
+as the oveRTOS Linux personality.  Without an MMU memory is always
+committed and there is nothing to advise: make every madvise() call fail
+with ENOSYS, which the callers already tolerate, and decommit() zeroes
+the pages itself as it does when madvise() fails.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+--- a/src/3rdparty/masm/wtf/OSAllocatorPosix.cpp
++++ b/src/3rdparty/masm/wtf/OSAllocatorPosix.cpp
+@@ -44,6 +44,12 @@
+ #endif
+ #endif
+ 
++// uClibc without an MMU has no madvise(): its memory is always committed.
++// Fail every call, so decommit() zeroes the pages itself.
++#if defined(__UCLIBC__) && !defined(__ARCH_USE_MMU__)
++#define madvise(address, bytes, advice) (errno = ENOSYS, -1)
++#endif
++
+ #if defined(__ANDROID__) && defined(SYS_memfd_create)
+    // On Android it's been observed that permissions of memory mappings
+    // backed by a memfd could not be changed via mprotect for no obvious

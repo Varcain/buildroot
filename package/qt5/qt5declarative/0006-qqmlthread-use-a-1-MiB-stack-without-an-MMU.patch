@@ -1,0 +1,28 @@
+From: oveRTOS
+Date: Thu, 4 Dec 2026 00:30:00 +0100
+Subject: [PATCH] qqmlthread: use a 1 MiB stack without an MMU
+
+The QML loader thread asks for an 8 MiB stack.  Without an MMU the
+whole stack is allocated when the thread starts, and on the oveRTOS
+Linux personality, where a program has 8 MiB for its heap and its
+libraries' data, the allocation failed: "QThread::start: Thread
+creation error" and no QML scene loaded.  Ask for 1 MiB on uClibc's
+NOMMU configurations.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+--- a/src/qml/qml/ftw/qqmlthread.cpp
++++ b/src/qml/qml/ftw/qqmlthread.cpp
+@@ -133,7 +133,12 @@
+     setObjectName(QStringLiteral("QQmlThread"));
+     // This size is aligned with the recursion depth limits in the parser/codegen. In case of
+     // absurd content we want to hit the recursion checks instead of running out of stack.
++#if defined(__UCLIBC__) && !defined(__ARCH_USE_MMU__)
++    // Without an MMU the whole stack is allocated up front.
++    setStackSize(1024 * 1024);
++#else
+     setStackSize(8 * 1024 * 1024);
++#endif
+ }
+ 
+ bool QQmlThreadPrivate::event(QEvent *e)

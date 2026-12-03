@@ -1,0 +1,24 @@
+From: oveRTOS
+Date: Wed, 3 Dec 2026 23:50:00 +0100
+Subject: [PATCH] qv4mm: use small heap segments without an MMU
+
+The JavaScript heap grows in segments of 64 chunks of 64 KiB, each
+reserved up front.  Without an MMU a reservation is committed memory,
+so the first segment alone took 4 MiB, half of a QML program's memory
+on the oveRTOS Linux personality.  Use the 8-chunk segments that RTEMS
+already gets on uClibc's NOMMU configurations too.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+--- a/src/qml/memory/qv4mm.cpp
++++ b/src/qml/memory/qv4mm.cpp
+@@ -112,7 +112,8 @@
+ 
+ struct MemorySegment {
+     enum {
+-#ifdef Q_OS_RTEMS
++// Without an MMU (RTEMS, uClibc NOMMU) a reservation is committed memory.
++#if defined(Q_OS_RTEMS) || (defined(__UCLIBC__) && !defined(__ARCH_HAS_MMU__))
+         NumChunks = sizeof(quint64),
+ #else
+         NumChunks = 8*sizeof(quint64),

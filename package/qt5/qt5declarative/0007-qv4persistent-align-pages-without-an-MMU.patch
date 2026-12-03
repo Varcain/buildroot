@@ -1,0 +1,35 @@
+From: oveRTOS
+Date: Thu, 4 Dec 2026 01:00:00 +0100
+Subject: [PATCH] qv4persistent: align pages without an MMU
+
+PersistentValueStorage finds the page that holds a value by aligning
+the value's address down to the page size, which assumes mmap() returns
+page-aligned memory.  The oveRTOS Linux personality's NOMMU mmap()
+returns blocks aligned to 16 bytes, so the page header came from the
+wrong address and QML programs crashed in
+PersistentValueStorage::allocate().  On uClibc's NOMMU configurations
+allocate two pages and use the aligned page inside them; the header
+keeps the original allocation, so freeing is unchanged.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+--- a/src/qml/jsruntime/qv4persistent.cpp
++++ b/src/qml/jsruntime/qv4persistent.cpp
+@@ -87,8 +87,17 @@
+ 
+ Page *allocatePage(PersistentValueStorage *storage)
+ {
++#if defined(__UCLIBC__) && !defined(__ARCH_USE_MMU__)
++    // getPage() finds a page by aligning an address down, but mmap() on a NOMMU
++    // system such as the oveRTOS Linux personality need not return a page-aligned
++    // block: allocate two pages and use the aligned one inside them.
++    PageAllocation page = WTF::PageAllocation::allocate(2 * WTF::pageSize());
++    Page *p = reinterpret_cast<Page *>((reinterpret_cast<quintptr>(page.base())
++                                        + WTF::pageSize() - 1) & ~(quintptr(WTF::pageSize()) - 1));
++#else
+     PageAllocation page = WTF::PageAllocation::allocate(WTF::pageSize());
+     Page *p = reinterpret_cast<Page *>(page.base());
++#endif
+ 
+     Q_ASSERT(!((quintptr)p & (WTF::pageSize() - 1)));
+ 
