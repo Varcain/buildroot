@@ -1,0 +1,35 @@
+From: oveRTOS
+Date: Wed, 3 Dec 2026 20:00:00 +0100
+Subject: [PATCH] linuxthreads: export __pthread_key_create
+
+GCC's gthreads decide whether a program is multithreaded from a weak
+reference to __pthread_key_create on every C library that defines
+__GLIBC__, which uClibc-ng does.  glibc's LinuxThreads and uClibc-ng's
+NPTL export that name, but uClibc-ng's LinuxThreads exports only
+pthread_key_create.  libgcc then takes every program for a
+single-threaded one: emulated thread-local storage (the only kind on a
+toolchain built with --disable-tls) keeps one copy of each variable for
+all threads, and libstdc++'s mutexes and one-time initialisation skip
+their locking.  Qt keeps its current-thread pointer in a thread_local,
+so its main thread took over the identity of the first thread it
+started.
+
+Export __pthread_key_create as an alias of pthread_key_create.
+
+Upstream: Not yet submitted
+---
+--- a/libpthread/linuxthreads/specific.c
++++ b/libpthread/linuxthreads/specific.c
+--- a/libpthread/linuxthreads/specific.c
++++ b/libpthread/linuxthreads/specific.c
+@@ -57,6 +57,10 @@
+   return EAGAIN;
+ }
+ 
++/* GCC's gthreads take __pthread_key_create, glibc's name for it, as the sign
++   that a program is multithreaded on every C library defining __GLIBC__. */
++strong_alias (pthread_key_create, __pthread_key_create)
++
+ /* Delete a key */
+ int pthread_key_delete(pthread_key_t key)
+ {
