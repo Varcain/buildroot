@@ -1,0 +1,48 @@
+From: oveRTOS
+Date: Wed, 3 Dec 2026 23:20:00 +0100
+Subject: [PATCH] corelib: use realtime deadlines with LinuxThreads
+
+QWaitCondition sets its condition variables to CLOCK_MONOTONIC and
+passes QDeadlineTimer's monotonic deadline to pthread_cond_timedwait.
+uClibc-ng's LinuxThreads accepts that clock but compares the deadline
+with gettimeofday(), so on a system whose realtime clock is ahead of
+its monotonic one every timed wait expired at once: QThread::wait(),
+QSemaphore::tryAcquire() and QTest's watchdog returned immediately.
+
+Use realtime deadlines there, as Qt already does on macOS.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+--- a/src/corelib/thread/qwaitcondition_unix.cpp
++++ b/src/corelib/thread/qwaitcondition_unix.cpp
+@@ -58,6 +58,12 @@
+ 
+ QT_BEGIN_NAMESPACE
+ 
++// Mac has no monotonic condition variables. uClibc's LinuxThreads accepts
++// CLOCK_MONOTONIC but still measures a timed wait against CLOCK_REALTIME.
++#if defined(Q_OS_MAC) || defined(__UCLIBC_HAS_LINUXTHREADS__)
++#  define QT_REALTIME_CONDITION_VARIABLES
++#endif
++
+ #ifdef Q_OS_ANDROID
+ // pthread_condattr_setclock is available only since Android 5.0. On older versions, there's
+ // a private function for relative waits (hidden in 5.0).
+@@ -84,7 +90,7 @@
+ #if defined(Q_OS_ANDROID)
+     if (local_condattr_setclock && QElapsedTimer::clockType() == QElapsedTimer::MonotonicClock)
+         local_condattr_setclock(&condattr, CLOCK_MONOTONIC);
+-#elif !defined(Q_OS_MAC)
++#elif !defined(QT_REALTIME_CONDITION_VARIABLES)
+     if (QElapsedTimer::clockType() == QElapsedTimer::MonotonicClock)
+         pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC);
+ #endif
+@@ -95,7 +101,7 @@
+ 
+ void qt_abstime_for_timeout(timespec *ts, QDeadlineTimer deadline)
+ {
+-#ifdef Q_OS_MAC
++#ifdef QT_REALTIME_CONDITION_VARIABLES
+     // on Mac, qt_gettime() (on qelapsedtimer_mac.cpp) returns ticks related to the Mach absolute time
+     // that doesn't work with pthread
+     // Mac also doesn't have clock_gettime
