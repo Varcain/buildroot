@@ -1,0 +1,12 @@
+config BR2_PACKAGE_OVERTOS_QTMUSIC
+	bool "overtos-qtmusic (Qt Widgets music player)"
+	depends on BR2_PACKAGE_QT5BASE_WIDGETS
+	help
+	  A music player in the style of LVGL's music demo (lvmusic),
+	  written with Qt Widgets for the 480x272 framebuffer of the
+	  oveRTOS Linux personality (/usr/bin/qtmusic). It uses the
+	  demo's images, spectrum data and Montserrat font from the LVGL
+	  tree that ove provides.
+
+comment "overtos-qtmusic needs Qt5 widgets"
+	depends on !BR2_PACKAGE_QT5BASE_WIDGETS

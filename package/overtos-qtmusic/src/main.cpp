@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: MIT
+//
+// qtmusic: a music player in the style of LVGL's music demo (lvmusic on the
+// oveRTOS Linux personality), written with Qt Widgets for a 480x272 screen.
+// It uses the demo's images, spectrum data and Montserrat font.
+#include "player.h"
+#include "tracklist.h"
+
+#include <QApplication>
+#include <QFontDatabase>
+#include <cstdio>
+
+int main(int argc, char **argv)
+{
+	QApplication app(argc, argv);
+	int id = QFontDatabase::addApplicationFont(QTMUSIC_DATADIR "/Montserrat-Medium.ttf");
+	if (id < 0) {
+		std::fprintf(stderr, "qtmusic: cannot load " QTMUSIC_DATADIR "/Montserrat-Medium.ttf\n");
+		return 1;
+	}
+	QString family = QFontDatabase::applicationFontFamilies(id).value(0);
+
+	QWidget window;
+	window.setFixedSize(480, 272);
+	window.setAutoFillBackground(true);
+	QPalette palette = window.palette();
+	palette.setColor(QPalette::Window, QColor(0x34, 0x32, 0x47));
+	window.setPalette(palette);
+	new TrackList(family, &window);
+	new Player(family, &window);
+	window.showFullScreen();
+	return app.exec();
+}
