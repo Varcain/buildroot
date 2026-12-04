@@ -29,6 +29,7 @@ int main(int argc, char **argv)
 	auto *list = new TrackList(family, &window);
 	auto *player = new Player(family, &window);
 	QObject::connect(player, &Player::trackChanged, list, &TrackList::setCurrent);
+	QObject::connect(list, &TrackList::clicked, player, &Player::play);
 	window.showFullScreen();
 	return app.exec();
 }

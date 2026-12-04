@@ -7,7 +7,6 @@
 
 #include <QMouseEvent>
 #include <QPainter>
-#include <QVariantAnimation>
 
 // Positions as LVGL lays out the demo's landscape grid on the 480x312 panel:
 // the default theme's 12 px gaps make both columns 234 px wide and leave no
@@ -25,8 +24,12 @@ const QRect prevRect(40, ctrlY + 7, 62, 62), playRect(78, ctrlY, 79, 77),
 constexpr int smallAscent = 12, largeAscent = 15, largeLine = 18;
 // The demo's spectrum runs at 30 frames per second; LVGL redraws every 33 ms.
 constexpr int framesPerSecond = 30, refreshMs = 33;
-// LVGL's gesture threshold.
-constexpr int swipeDistance = 50;
+// LVGL's gesture and scroll thresholds.
+constexpr int swipeDistance = 50, dragDistance = 10;
+// Scrolled up by this much, the panel shows only its bottom 20 px above the
+// track list. LVGL animates scrolls at half the screen height per second,
+// in 200 to 400 ms.
+constexpr int listScroll = 272, scrollSpeed = 136;
 
 const QColor textDark(0x50, 0x4d, 0x6d);
 const QColor textLight(0x8a, 0x86, 0xb8);
@@ -258,18 +261,54 @@ void Player::paintEvent(QPaintEvent *)
 	p.drawRoundedRect(QRectF(230, handleY + 23, 20, 2), 1, 1);
 }
 
-void Player::mousePressEvent(QMouseEvent *event)
+void Player::setScroll(int s)
 {
-	pressPos = event->pos();
-	swiped = false;
+	scroll = qBound(0, s, listScroll);
+	move(0, -20 - scroll);
 }
 
-// A horizontal swipe on the cover changes the track (the demo's gesture).
+// The demo's scroll snap: the panel settles at the top or over the list.
+void Player::snapTo(int target)
+{
+	int distance = qAbs(target - scroll);
+	if (!distance)
+		return;
+	snap = new QVariantAnimation(this);
+	snap->setStartValue(scroll);
+	snap->setEndValue(target);
+	snap->setDuration(qBound(200, distance * 1000 / scrollSpeed, 400));
+	snap->setEasingCurve(lvanim::easeOut());
+	connect(snap, &QVariantAnimation::valueChanged, this,
+		[this](const QVariant &v) { setScroll(v.toInt()); });
+	snap->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void Player::mousePressEvent(QMouseEvent *event)
+{
+	pressPos = lastPos = event->globalPos();
+	moveClock.start();
+	velocity = 0;
+	swiped = dragging = false;
+	if (snap)
+		snap->stop();
+}
+
+// A vertical drag moves the panel; a horizontal swipe on the cover changes
+// the track (the demo's gesture).
 void Player::mouseMoveEvent(QMouseEvent *event)
 {
-	QPoint d = event->pos() - pressPos;
-	if (!swiped && albumRect.contains(pressPos) && qAbs(d.x()) > swipeDistance &&
-	    qAbs(d.x()) > qAbs(d.y())) {
+	QPoint d = event->globalPos() - pressPos;
+	if (!dragging && !swiped && qAbs(d.y()) > dragDistance && qAbs(d.y()) > qAbs(d.x())) {
+		dragging = true;
+		dragFrom = scroll;
+	}
+	if (dragging) {
+		if (qint64 ms = moveClock.restart())
+			velocity = qreal(event->globalPos().y() - lastPos.y()) / ms;
+		lastPos = event->globalPos();
+		setScroll(dragFrom - d.y());
+	} else if (!swiped && albumRect.contains(mapFromGlobal(pressPos)) &&
+		   qAbs(d.x()) > swipeDistance && qAbs(d.x()) > qAbs(d.y())) {
 		swiped = true;
 		next(d.x() < 0);
 	}
@@ -277,10 +316,19 @@ void Player::mouseMoveEvent(QMouseEvent *event)
 
 void Player::mouseReleaseEvent(QMouseEvent *event)
 {
-	if (swiped || (event->pos() - pressPos).manhattanLength() > 10)
+	if (dragging) {
+		// A flick goes its way; otherwise the nearer end wins.
+		dragging = false;
+		if (qAbs(velocity) > 0.3)
+			snapTo(velocity < 0 ? listScroll : 0);
+		else
+			snapTo(scroll > listScroll / 2 ? listScroll : 0);
+		return;
+	}
+	if (swiped || (event->globalPos() - pressPos).manhattanLength() > dragDistance)
 		return;
 	// Hit-test in the demo's stacking order: next, play, prev.
-	QPoint pos = event->pos();
+	QPoint pos = mapFromGlobal(event->globalPos());
 	if (nextRect.contains(pos))
 		next(true);
 	else if (playRect.contains(pos))

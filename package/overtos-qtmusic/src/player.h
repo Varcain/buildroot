@@ -9,7 +9,9 @@
 #include <QElapsedTimer>
 #include <QFont>
 #include <QImage>
+#include <QPointer>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QWidget>
 
 class Player : public QWidget {
@@ -47,6 +49,8 @@ private:
 	void tick();
 	void animate(qreal *value, qreal from, qreal to, int ms, int delay,
 		     const QEasingCurve &curve);
+	void setScroll(int scroll);
+	void snapTo(int scroll);
 
 	QFont small, large;
 	int track = 0;
@@ -59,6 +63,11 @@ private:
 	Album album, leaving;
 	bool hasLeaving = false, albumAnimating = false;
 	int generation = 0;
-	QPoint pressPos;
-	bool swiped = false;
+	// Touches, in screen coordinates since the panel moves while dragged.
+	QPoint pressPos, lastPos;
+	bool swiped = false, dragging = false;
+	int scroll = 0, dragFrom = 0;
+	qreal velocity = 0;
+	QElapsedTimer moveClock;
+	QPointer<QVariantAnimation> snap;
 };
