@@ -48,7 +48,8 @@ private:
 	void pause();
 	void tick();
 	void animate(qreal *value, qreal from, qreal to, int ms, int delay,
-		     const QEasingCurve &curve);
+		     const QEasingCurve &curve, bool ofAlbum = true);
+	void startIntro();
 	void setScroll(int scroll);
 	void snapTo(int scroll);
 
@@ -62,6 +63,10 @@ private:
 	QTimer frameTimer, secondTimer;
 	Album album, leaving;
 	bool hasLeaving = false, albumAnimating = false;
+	// The intro: everything but the waves fades in; the bars bounce in.
+	qreal contentOpacity = 1, titleOpacity = 0;
+	bool spectrumShown = true;
+	int introOffsets[Spectrum::barCount] = {};
 	int generation = 0;
 	// Touches, in screen coordinates since the panel moves while dragged.
 	QPoint pressPos, lastPos;

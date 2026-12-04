@@ -41,6 +41,8 @@ QColor mix(QRgb c1, QRgb c2, unsigned m)
 }
 } // namespace
 
+unsigned Spectrum::random(int i) { return rnd[i % 30]; }
+
 void Spectrum::setTrack(int track)
 {
 	switch (track) {
@@ -109,17 +111,22 @@ void Spectrum::paint(QPainter &p, QPoint c) const
 	unsigned v[barCount];
 	radii(v);
 	p.save();
-	p.setRenderHint(QPainter::Antialiasing);
 	p.setPen(Qt::NoPen);
 	for (int i = 0; i < barCount; i++) {
+		QColor color;
 		if (v[i] < color1Stop)
-			p.setBrush(QColor(color1));
+			color = QColor(color1);
 		else if (v[i] > color3Stop)
-			p.setBrush(QColor(color3));
+			color = QColor(color3);
 		else if (v[i] > color2Stop)
-			p.setBrush(mix(color3, color2, (v[i] - color2Stop) * 255 / (color3Stop - color2Stop)));
+			color = mix(color3, color2, (v[i] - color2Stop) * 255 / (color3Stop - color2Stop));
 		else
-			p.setBrush(mix(color2, color1, (v[i] - color1Stop) * 255 / (color2Stop - color1Stop)));
+			color = mix(color2, color1, (v[i] - color1Stop) * 255 / (color2Stop - color1Stop));
+		p.setBrush(color);
+		// Smooth edges, except for near-white bars: on the white panel Qt's
+		// RGB565 blending would outline them.
+		p.setRenderHint(QPainter::Antialiasing,
+				qMin(color.red(), qMin(color.green(), color.blue())) < 0xe0);
 		// A thin triangle from the center, one degree inside each edge.
 		int a = i * degStep + 90 + 1, b = a + degStep - 2;
 		int r = int(v[i]);

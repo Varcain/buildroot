@@ -54,6 +54,7 @@ Player::Player(const QString &family, QWidget *parent) : QWidget(parent)
 	spectrum.setTrack(track);
 	frameTimer.setInterval(refreshMs);
 	connect(&frameTimer, &QTimer::timeout, this, &Player::tick);
+	startIntro();
 	secondTimer.setInterval(1000);
 	connect(&secondTimer, &QTimer::timeout, this, [this] {
 		seconds++;
@@ -111,23 +112,64 @@ void Player::tick()
 }
 
 void Player::animate(qreal *value, qreal from, qreal to, int ms, int delay,
-		     const QEasingCurve &curve)
+		     const QEasingCurve &curve, bool ofAlbum)
 {
 	*value = from;
 	auto *anim = new QVariantAnimation(this);
-	anim->setObjectName("album");
+	if (ofAlbum)
+		anim->setObjectName("album");
 	anim->setStartValue(from);
 	anim->setEndValue(to);
 	anim->setDuration(ms);
 	anim->setEasingCurve(curve);
-	connect(anim, &QVariantAnimation::valueChanged, this, [this, value](const QVariant &v) {
+	connect(anim, &QVariantAnimation::valueChanged, this, [this, value, ofAlbum](const QVariant &v) {
 		*value = v.toReal();
-		update(QRect(180, 20, 300, 272));
+		ofAlbum ? update(QRect(180, 20, 300, 272)) : update();
 	});
 	if (delay)
 		QTimer::singleShot(delay, anim, [anim] { anim->start(QAbstractAnimation::DeleteWhenStopped); });
 	else
 		anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+// The demo's intro: a title for two seconds, then the bars burst out and
+// bounce in around the cover, which grows in while the boxes fade in. LVGL
+// shows its logo beside the title; this one shows the title alone.
+void Player::startIntro()
+{
+	constexpr int introMs = 2000;
+	contentOpacity = 0;
+	spectrumShown = false;
+	for (int &offset : introOffsets)
+		offset = 240;
+	spectrum.setIntro(introOffsets);
+	QTimer::singleShot(introMs, this, [this] {
+		spectrumShown = true;
+		update();
+	});
+	animate(&titleOpacity, 1, 0, 500, introMs, QEasingCurve::Linear, false);
+	for (int i = 0; i < Spectrum::barCount; i++) {
+		auto *bar = new QVariantAnimation(this);
+		bar->setStartValue(240);
+		bar->setEndValue(0);
+		bar->setDuration(2500 + int(Spectrum::random(i) % 500));
+		bar->setEasingCurve(lvanim::bounce());
+		connect(bar, &QVariantAnimation::valueChanged, this, [this, i](const QVariant &v) {
+			introOffsets[i] = v.toInt();
+			update();
+		});
+		QTimer::singleShot(introMs - 200 + int(Spectrum::random(i) % 200), bar,
+				   [bar] { bar->start(QAbstractAnimation::DeleteWhenStopped); });
+	}
+	animate(&contentOpacity, 0, 1, 1000, introMs + 1000, QEasingCurve::Linear, false);
+	albumAnimating = true;
+	animate(&album.opacity, 0, 1, 800, introMs + 1000, QEasingCurve::Linear);
+	animate(&album.scale, 1 / 256.0, 1, 1000, introMs + 1000, lvanim::easeOut());
+	QTimer::singleShot(introMs + 2000, this, [this] { albumAnimating = false; });
+	QTimer::singleShot(introMs + 3000, this, [this] {
+		spectrum.setIntro(nullptr);
+		update();
+	});
 }
 
 // The demo's track_load(): the cover slides out, shrinks and fades; the new
@@ -210,6 +252,7 @@ void Player::paintEvent(QPaintEvent *)
 
 	// Title box: title, artist and genre, centered in the left column.
 	const Track &t = tracks[track];
+	p.setOpacity(contentOpacity);
 	drawCentered(p, large, textDark, 0, columnWidth, titleY + largeAscent, t.title);
 	drawCentered(p, small, textDark, 0, columnWidth, titleY + largeLine * 3 / 2 + smallAscent,
 		     t.artist);
@@ -249,16 +292,30 @@ void Player::paintEvent(QPaintEvent *)
 		 ctrlY + 77 + smallAscent, time);
 
 	// The spectrum over the left column's boxes, the covers over the bars.
-	spectrum.paint(p, spectrumCenter);
+	p.setOpacity(1);
+	if (spectrumShown)
+		spectrum.paint(p, spectrumCenter);
 	if (hasLeaving)
 		drawAlbum(p, leaving);
 	drawAlbum(p, album);
 
 	// Handle to the track list.
+	p.setOpacity(contentOpacity);
 	drawCentered(p, small, textLight, 0, panelWidth, handleY + smallAscent, "ALL TRACKS");
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setBrush(textLight);
 	p.drawRoundedRect(QRectF(230, handleY + 23, 20, 2), 1, 1);
+
+	// The intro title: two centered lines 8 px apart, at the spectrum center.
+	if (titleOpacity > 0) {
+		p.setOpacity(titleOpacity);
+		const QColor introText(0x21, 0x21, 0x21);
+		int top = spectrumCenter.y() - (2 * largeLine + 8) / 2;
+		drawCentered(p, large, introText, spectrumCenter.x() - 120, 240, top + largeAscent,
+			     "Qt Demo");
+		drawCentered(p, large, introText, spectrumCenter.x() - 120, 240,
+			     top + largeLine + 8 + largeAscent, "Music player");
+	}
 }
 
 void Player::setScroll(int s)

@@ -22,6 +22,8 @@ public:
 	int bass() const;
 	// During the intro each bar has its own radius above the rest radius.
 	void setIntro(const int *offsets) { intro = offsets; }
+	// The demo's table of pseudo-random numbers.
+	static unsigned random(int i);
 
 	void paint(QPainter &p, QPoint center) const;
 	// The area the bars of the current frame cover.
