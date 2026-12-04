@@ -1,0 +1,74 @@
+From: oveRTOS
+Date: Thu, 4 Dec 2026 04:00:00 +0100
+Subject: [PATCH] ldso: fdpic: keep function descriptors unique
+
+_dl_funcdesc_for() gives each function one descriptor, kept in a hash
+table, so that pointers to the same function compare equal across
+modules.  It searched the table with the bare entry point as the key,
+but htab_expand() rehashes the stored elements, the descriptors
+themselves, with the same hash function: once a table had grown, its
+entries sat where their descriptor's address hashed, a later search for
+the entry point missed, and a second descriptor was created.  Pointers
+to the same function then differed; Qt, which finds signals by
+comparing pointers to member functions, failed to connect them
+("QObject::connect: signal not found").
+
+Search with a descriptor as the key and hash and compare the entry
+points, so that a search and a rehash agree.
+
+Upstream: Not yet submitted
+---
+--- a/ldso/ldso/fdpic/dl-inlines.h
++++ b/ldso/ldso/fdpic/dl-inlines.h
+@@ -147,18 +147,22 @@
+ 	return 0;
+ }
+ 
++/* The table holds descriptors and is searched with one as the key, so that
++   htab_expand, which rehashes the elements, hashes the same entry point.  */
+ static int
+ hash_pointer(void *p)
+ {
+-	return (int) ((long)p >> 3);
++	struct funcdesc_value *fd = p;
++
++	return (int) ((long)fd->entry_point >> 3);
+ }
+ 
+ static int
+ eq_pointer(void *p, void *q)
+ {
+-	struct funcdesc_value *entry = p;
++	struct funcdesc_value *entry = p, *key = q;
+ 
+-	return entry->entry_point == q;
++	return entry->entry_point == key->entry_point;
+ }
+ 
+ static __always_inline void *
+@@ -167,6 +171,7 @@
+ 	struct elf_resolve *tpnt = ((void**)got_value)[2];
+ 	struct funcdesc_ht *ht = tpnt->funcdesc_ht;
+ 	struct funcdesc_value **entry;
++	struct funcdesc_value key = { entry_point, got_value };
+ 
+ 	_dl_assert(got_value == tpnt->loadaddr.got_value);
+ 
+@@ -177,7 +182,7 @@
+ 		tpnt->funcdesc_ht = ht;
+ 	}
+ 
+-	entry = (struct funcdesc_value **)htab_find_slot(ht, entry_point, 1, hash_pointer, eq_pointer);
++	entry = (struct funcdesc_value **)htab_find_slot(ht, &key, 1, hash_pointer, eq_pointer);
+ 
+ 	if (entry == NULL)
+ 		_dl_exit(1);
+@@ -216,7 +221,7 @@
+ 		if (fd->got_value != rpnt->loadaddr.got_value)
+ 			continue;
+ 
+-		address = htab_find_slot(rpnt->funcdesc_ht, (void *)fd->entry_point, 0,
++		address = htab_find_slot(rpnt->funcdesc_ht, (void *)fd, 0,
+ 				hash_pointer, eq_pointer);
+ 
+ 		if (address && *(struct funcdesc_value *const*)address == fd) {
