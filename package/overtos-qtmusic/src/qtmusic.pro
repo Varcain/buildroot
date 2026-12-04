@@ -6,8 +6,8 @@ CONFIG -= debug_and_release
 DEFINES += QTMUSIC_DATADIR=\\\"/usr/share/qtmusic\\\"
 INCLUDEPATH += assets
 
-HEADERS += assets.h lv_demo_music.h player.h tracklist.h tracks.h
-SOURCES += main.cpp player.cpp tracklist.cpp
+HEADERS += assets.h lv_demo_music.h lvanim.h player.h spectrum.h tracklist.h tracks.h
+SOURCES += main.cpp player.cpp spectrum.cpp tracklist.cpp
 
 IMAGES = btn_list_pause btn_list_play btn_loop btn_next btn_pause btn_play btn_prev btn_rnd \
 	corner_left corner_right cover_1 cover_2 cover_3 icon_1 icon_2 icon_3 icon_4 \

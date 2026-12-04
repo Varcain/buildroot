@@ -26,8 +26,9 @@ int main(int argc, char **argv)
 	QPalette palette = window.palette();
 	palette.setColor(QPalette::Window, QColor(0x34, 0x32, 0x47));
 	window.setPalette(palette);
-	new TrackList(family, &window);
-	new Player(family, &window);
+	auto *list = new TrackList(family, &window);
+	auto *player = new Player(family, &window);
+	QObject::connect(player, &Player::trackChanged, list, &TrackList::setCurrent);
 	window.showFullScreen();
 	return app.exec();
 }

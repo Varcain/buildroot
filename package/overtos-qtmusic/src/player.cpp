@@ -2,9 +2,12 @@
 #include "player.h"
 
 #include "assets.h"
+#include "lvanim.h"
 #include "tracks.h"
 
+#include <QMouseEvent>
 #include <QPainter>
+#include <QVariantAnimation>
 
 // Positions as LVGL lays out the demo's landscape grid on the 480x312 panel:
 // the default theme's 12 px gaps make both columns 234 px wide and leave no
@@ -12,10 +15,18 @@
 namespace {
 constexpr int panelWidth = 480, panelHeight = 312, columnWidth = 234;
 constexpr int titleY = 32, iconsY = 101, ctrlY = 137, handleY = 249;
-constexpr QPoint albumPos(275, 66);
+// The cover is centered in the 234x250 spectrum box of the right column.
+constexpr QPoint albumPos(275, 66), albumPivot(363, 153), spectrumCenter(363, 154);
+const QRect prevRect(40, ctrlY + 7, 62, 62), playRect(78, ctrlY, 79, 77),
+	nextRect(134, ctrlY + 7, 62, 62), albumRect(275, 66, 176, 175),
+	timeArea(0, ctrlY + 60, columnWidth, 40);
 // Montserrat 12 and 16 as LVGL draws them: line height 15 and 18, baseline
 // 3 px above the bottom of the line.
 constexpr int smallAscent = 12, largeAscent = 15, largeLine = 18;
+// The demo's spectrum runs at 30 frames per second; LVGL redraws every 33 ms.
+constexpr int framesPerSecond = 30, refreshMs = 33;
+// LVGL's gesture threshold.
+constexpr int swipeDistance = 50;
 
 const QColor textDark(0x50, 0x4d, 0x6d);
 const QColor textLight(0x8a, 0x86, 0xb8);
@@ -36,7 +47,118 @@ Player::Player(const QString &family, QWidget *parent) : QWidget(parent)
 	large.setFamily(family);
 	large.setPixelSize(16);
 	setGeometry(0, -20, panelWidth, panelHeight);
-	cover = coverImage(track);
+	album.image = coverImage(track);
+	spectrum.setTrack(track);
+	frameTimer.setInterval(refreshMs);
+	connect(&frameTimer, &QTimer::timeout, this, &Player::tick);
+	secondTimer.setInterval(1000);
+	connect(&secondTimer, &QTimer::timeout, this, [this] {
+		seconds++;
+		update(timeArea);
+	});
+}
+
+// The demo's lv_demo_music_play(): load a track and play it.
+void Player::play(int id)
+{
+	load(id);
+	resume();
+}
+
+void Player::next(bool forward)
+{
+	int id = (track + (forward ? 1 : activeTrackCount - 1)) % activeTrackCount;
+	if (playing)
+		play(id);
+	else
+		load(id);
+}
+
+void Player::resume()
+{
+	playing = true;
+	startFrame = pausedFrame;
+	clock.start();
+	frameTimer.start();
+	secondTimer.start();
+	update(playRect);
+}
+
+void Player::pause()
+{
+	playing = false;
+	spectrum.setFrame(0);
+	frameTimer.stop();
+	secondTimer.stop();
+	update();
+}
+
+// The spectrum animation: one frame every 33 ms, the track's next at the end.
+void Player::tick()
+{
+	int frame = startFrame + int(clock.elapsed() * framesPerSecond / 1000);
+	if (frame >= spectrum.length() - 1) {
+		next(true);
+		return;
+	}
+	pausedFrame = frame;
+	QRect before = spectrum.bounds(spectrumCenter);
+	spectrum.setFrame(frame);
+	update(before | spectrum.bounds(spectrumCenter) | albumRect.adjusted(-30, -30, 30, 30));
+}
+
+void Player::animate(qreal *value, qreal from, qreal to, int ms, int delay,
+		     const QEasingCurve &curve)
+{
+	*value = from;
+	auto *anim = new QVariantAnimation(this);
+	anim->setObjectName("album");
+	anim->setStartValue(from);
+	anim->setEndValue(to);
+	anim->setDuration(ms);
+	anim->setEasingCurve(curve);
+	connect(anim, &QVariantAnimation::valueChanged, this, [this, value](const QVariant &v) {
+		*value = v.toReal();
+		update(QRect(180, 20, 300, 272));
+	});
+	if (delay)
+		QTimer::singleShot(delay, anim, [anim] { anim->start(QAbstractAnimation::DeleteWhenStopped); });
+	else
+		anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+// The demo's track_load(): the cover slides out, shrinks and fades; the new
+// one grows in with an overshoot.
+void Player::load(int id)
+{
+	seconds = 0;
+	pausedFrame = 0;
+	startFrame = 0;
+	clock.restart();
+	update(timeArea);
+	if (id == track)
+		return;
+	bool forward = (track + 1) % activeTrackCount == id;
+	track = id;
+	emit trackChanged(track);
+	for (QVariantAnimation *a : findChildren<QVariantAnimation *>("album"))
+		a->deleteLater();
+	leaving = album;
+	hasLeaving = true;
+	animate(&leaving.opacity, leaving.opacity, 0, 500, 0, QEasingCurve::Linear);
+	animate(&leaving.dx, 0, forward ? -panelWidth / 7 : panelWidth / 7, 500, 0, lvanim::easeOut());
+	animate(&leaving.scale, 1, 0.5, 500, 0, QEasingCurve::Linear);
+	int gen = ++generation;
+	QTimer::singleShot(500, this, [this, gen] { hasLeaving = hasLeaving && gen != generation; });
+
+	album = Album();
+	album.image = coverImage(track);
+	spectrum.setTrack(track);
+	albumAnimating = true;
+	animate(&album.scale, 0.25, 1, 500, 100, lvanim::overshoot());
+	animate(&album.opacity, 0, 1, 500, 100, QEasingCurve::Linear);
+	QTimer::singleShot(600, this, [this, gen] { albumAnimating = albumAnimating && gen != generation; });
+	update(QRect(0, 0, columnWidth, ctrlY));
 }
 
 void Player::drawText(QPainter &p, const QFont &font, QColor color, int x, int baseline,
@@ -52,6 +174,20 @@ void Player::drawCentered(QPainter &p, const QFont &font, QColor color, int left
 {
 	int w = QFontMetrics(font).horizontalAdvance(text);
 	drawText(p, font, color, left + (span - w) / 2, baseline, text);
+}
+
+void Player::drawAlbum(QPainter &p, const Album &a) const
+{
+	qreal scale = a.scale;
+	// While playing, the cover pulses with the bass (LVGL scale 256 + bass).
+	if (&a == &album && !albumAnimating && playing)
+		scale = (256 + spectrum.bass()) / 256.0;
+	p.save();
+	p.setOpacity(a.opacity);
+	p.translate(albumPivot + QPointF(a.dx, 0));
+	p.scale(scale, scale);
+	p.drawImage(albumPos - albumPivot, a.image);
+	p.restore();
 }
 
 void Player::paintEvent(QPaintEvent *)
@@ -86,9 +222,9 @@ void Player::paintEvent(QPaintEvent *)
 	// Control box: a 7-column grid of 19, 28, 47, 47, 47, 28 and 18 px.
 	p.drawImage(19, ctrlY + 26, LV_IMAGE(btn_rnd));
 	p.drawImage(192, ctrlY + 26, LV_IMAGE(btn_loop));
-	p.drawImage(40, ctrlY + 7, LV_IMAGE(btn_prev));
-	p.drawImage(78, ctrlY, playing ? LV_IMAGE(btn_pause) : LV_IMAGE(btn_play));
-	p.drawImage(134, ctrlY + 7, LV_IMAGE(btn_next));
+	p.drawImage(prevRect.topLeft(), LV_IMAGE(btn_prev));
+	p.drawImage(playRect.topLeft(), playing ? LV_IMAGE(btn_pause) : LV_IMAGE(btn_play));
+	p.drawImage(nextRect.topLeft(), LV_IMAGE(btn_next));
 
 	// Slider: a 3 px track with a blue-to-violet indicator and a knob image.
 	QRect slider(19, ctrlY + 83, 169, 3);
@@ -96,7 +232,7 @@ void Player::paintEvent(QPaintEvent *)
 	p.setPen(Qt::NoPen);
 	p.setBrush(QColor(0xcc, 0xea, 0xf5));
 	p.drawRoundedRect(slider, 1.5, 1.5);
-	int knobX = slider.left() + slider.width() * seconds / t.seconds;
+	int knobX = slider.left() + slider.width() * qMin(seconds, t.seconds) / t.seconds;
 	QLinearGradient grad(slider.left(), 0, knobX, 0);
 	grad.setColorAt(0, QColor(0x56, 0x9a, 0xf8));
 	grad.setColorAt(1, QColor(0xa6, 0x66, 0xf1));
@@ -109,12 +245,46 @@ void Player::paintEvent(QPaintEvent *)
 	drawText(p, small, textLight, 216 - QFontMetrics(small).horizontalAdvance(time),
 		 ctrlY + 77 + smallAscent, time);
 
-	// The album cover, centered in the right column.
-	p.drawImage(albumPos, cover);
+	// The spectrum over the left column's boxes, the covers over the bars.
+	spectrum.paint(p, spectrumCenter);
+	if (hasLeaving)
+		drawAlbum(p, leaving);
+	drawAlbum(p, album);
 
 	// Handle to the track list.
 	drawCentered(p, small, textLight, 0, panelWidth, handleY + smallAscent, "ALL TRACKS");
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setBrush(textLight);
 	p.drawRoundedRect(QRectF(230, handleY + 23, 20, 2), 1, 1);
+}
+
+void Player::mousePressEvent(QMouseEvent *event)
+{
+	pressPos = event->pos();
+	swiped = false;
+}
+
+// A horizontal swipe on the cover changes the track (the demo's gesture).
+void Player::mouseMoveEvent(QMouseEvent *event)
+{
+	QPoint d = event->pos() - pressPos;
+	if (!swiped && albumRect.contains(pressPos) && qAbs(d.x()) > swipeDistance &&
+	    qAbs(d.x()) > qAbs(d.y())) {
+		swiped = true;
+		next(d.x() < 0);
+	}
+}
+
+void Player::mouseReleaseEvent(QMouseEvent *event)
+{
+	if (swiped || (event->pos() - pressPos).manhattanLength() > 10)
+		return;
+	// Hit-test in the demo's stacking order: next, play, prev.
+	QPoint pos = event->pos();
+	if (nextRect.contains(pos))
+		next(true);
+	else if (playRect.contains(pos))
+		playing ? pause() : resume();
+	else if (prevRect.contains(pos))
+		next(false);
 }
