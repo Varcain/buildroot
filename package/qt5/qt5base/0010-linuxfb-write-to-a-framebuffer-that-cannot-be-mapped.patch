@@ -8,8 +8,9 @@ Linux personality, for one, grants a device mapping only when its
 memory protection unit can bound it exactly, and refuses otherwise.
 Such a framebuffer still takes write() and pwrite().
 
-When the mapping fails, draw into a buffer in memory instead and write
-the lines each redraw touched to the device.
+When the mapping fails, draw into Qt's own screen image only and write
+the lines each redraw touched from it to the device.  No second copy
+of the framebuffer is kept in memory.
 
 Upstream: Not applicable (Qt 5.15 is out of community maintenance)
 ---
@@ -40,47 +41,89 @@ diff --git a/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp b/src/plugins/plat
  QLinuxFbScreen::QLinuxFbScreen(const QStringList &args)
      : mArgs(args), mFbFd(-1), mTtyFd(-1), mBlitter(0)
  {
-@@ -295,7 +312,9 @@
- QLinuxFbScreen::~QLinuxFbScreen()
- {
-     if (mFbFd != -1) {
--        if (mMmap.data)
-+        if (mMmap.data && mWriteToFb)
-+            free(mMmap.data - mMmap.offset);
-+        else if (mMmap.data)
-             munmap(mMmap.data - mMmap.offset, mMmap.size);
-         close(mFbFd);
-     }
-@@ -380,8 +399,13 @@
+@@ -380,15 +397,19 @@
      mMmap.size = finfo.smem_len;
      uchar *data = (unsigned char *)mmap(0, mMmap.size, PROT_READ | PROT_WRITE, MAP_SHARED, mFbFd, 0);
      if ((long)data == -1) {
 -        qErrnoWarning(errno, "Failed to mmap framebuffer");
 -        return false;
-+        // A NOMMU system may not map its framebuffer: draw into memory and
-+        // write the changed lines to the device (see doRedraw()).
++        // A NOMMU system may not map its framebuffer: draw into the screen
++        // image only and write the lines it changed to the device (see
++        // doRedraw()).
 +        qErrnoWarning(errno, "Failed to mmap framebuffer, writing to it instead");
-+        data = static_cast<uchar *>(malloc(mMmap.size));
-+        if (!data)
-+            return false;
 +        mWriteToFb = true;
      }
  
      mMmap.offset = geometry.y() * mBytesPerLine + geometry.x() * mDepth / 8;
-@@ -416,6 +440,13 @@
-     for (const QRect &rect : touched)
-         mBlitter->drawImage(rect, mScreenImage, rect);
+-    mMmap.data = data + mMmap.offset;
++    mMmap.data = mWriteToFb ? nullptr : data + mMmap.offset;
+ 
+     QFbScreen::initializeCompositor();
+-    mFbScreenImage = QImage(mMmap.data, geometry.width(), geometry.height(), mBytesPerLine, mFormat);
++    if (!mWriteToFb)
++        mFbScreenImage = QImage(mMmap.data, geometry.width(), geometry.height(), mBytesPerLine, mFormat);
+ 
+     mCursor = new QFbCursor(this);
+ 
+@@ -409,6 +430,32 @@
+     if (touched.isEmpty())
+         return touched;
  
 +    if (mWriteToFb) {
-+        for (const QRect &rect : touched) {
-+            const int start = rect.y() * mBytesPerLine;
-+            writeFb(mFbFd, mMmap.data + start, mMmap.offset + start, rect.height() * mBytesPerLine);
++        // The screen image has the framebuffer's format: write the rows
++        // each rectangle touched, in one go when its lines are the
++        // device's lines.
++        const int depth = mScreenImage.depth();
++        const bool wholeLines = mScreenImage.bytesPerLine() == mBytesPerLine
++                && mScreenImage.width() * depth / 8 == mBytesPerLine;
++        for (QRect rect : touched) {
++            rect &= mScreenImage.rect();
++            if (rect.isEmpty())
++                continue;
++            const off_t offset = mMmap.offset + off_t(rect.y()) * mBytesPerLine;
++            if (wholeLines) {
++                writeFb(mFbFd, mScreenImage.constScanLine(rect.y()), offset,
++                        size_t(rect.height()) * mBytesPerLine);
++                continue;
++            }
++            const int first = rect.x() * depth / 8;
++            const int len = ((rect.x() + rect.width()) * depth + 7) / 8 - first;
++            for (int y = 0; y < rect.height(); ++y)
++                writeFb(mFbFd, mScreenImage.constScanLine(rect.y() + y) + first,
++                        offset + off_t(y) * mBytesPerLine + first, len);
 +        }
++        return touched;
 +    }
 +
-     return touched;
- }
+     if (!mBlitter)
+         mBlitter = new QPainter(&mFbScreenImage);
  
+@@ -423,12 +470,13 @@
+ // In linuxfb's case it will also include the mouse cursor.
+ QPixmap QLinuxFbScreen::grabWindow(WId wid, int x, int y, int width, int height) const
+ {
++    const QImage &image = mWriteToFb ? mScreenImage : mFbScreenImage;
+     if (!wid) {
+         if (width < 0)
+-            width = mFbScreenImage.width() - x;
++            width = image.width() - x;
+         if (height < 0)
+-            height = mFbScreenImage.height() - y;
+-        return QPixmap::fromImage(mFbScreenImage).copy(x, y, width, height);
++            height = image.height() - y;
++        return QPixmap::fromImage(image).copy(x, y, width, height);
+     }
+ 
+     QFbWindow *window = windowForId(wid);
+@@ -440,7 +488,7 @@
+             height = geom.height() - y;
+         QRect rect(geom.topLeft() + QPoint(x, y), QSize(width, height));
+         rect &= window->geometry();
+-        return QPixmap::fromImage(mFbScreenImage).copy(rect);
++        return QPixmap::fromImage(image).copy(rect);
+     }
+ 
+     return QPixmap();
 diff --git a/src/plugins/platforms/linuxfb/qlinuxfbscreen.h b/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
 --- a/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
 +++ b/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
