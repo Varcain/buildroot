@@ -1,0 +1,52 @@
+From: oveRTOS
+Date: Wed, 9 Dec 2026 19:40:00 +0100
+Subject: [PATCH] corelib: pass futex timeouts in the time64 layout
+
+QMutex::tryLock() and QSemaphore::tryAcquire() wait on a Linux futex
+with a relative timeout in a struct timespec, and pass it to
+__NR_futex.  On a 32-bit ABI whose libc has a 64-bit time_t, as
+uClibc-ng with time64 support, that syscall reads the timespec in its
+32-bit layout: the seconds come from the low word of tv_sec and the
+nanoseconds from its high word.  A timeout under one second became
+zero and a longer one was cut to whole seconds.
+
+There, wait with __NR_futex_time64 and a fully set 64-bit timespec.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+--- a/src/corelib/thread/qfutex_p.h
++++ b/src/corelib/thread/qfutex_p.h
+@@ -110,13 +110,13 @@
+ namespace QtLinuxFutex {
+     constexpr inline bool futexAvailable() { return true; }
+     inline int _q_futex(int *addr, int op, int val, quintptr val2 = 0,
+-                        int *addr2 = nullptr, int val3 = 0) noexcept
++                        int *addr2 = nullptr, int val3 = 0, long nr = __NR_futex) noexcept
+     {
+         QtTsan::futexRelease(addr, addr2);
+ 
+         // we use __NR_futex because some libcs (like Android's bionic) don't
+         // provide SYS_futex etc.
+-        int result = syscall(__NR_futex, addr, op | FUTEX_PRIVATE_FLAG, val, val2, addr2, val3);
++        int result = syscall(nr, addr, op | FUTEX_PRIVATE_FLAG, val, val2, addr2, val3);
+ 
+         QtTsan::futexAcquire(addr, addr2);
+ 
+@@ -140,6 +140,17 @@
+     template <typename Atomic>
+     inline bool futexWait(Atomic &futex, typename Atomic::Type expectedValue, qint64 nstimeout)
+     {
++#  ifdef __NR_futex_time64
++        // With a 64-bit time_t on a 32-bit ABI, __NR_futex would read this
++        // libc's timespec as a 32-bit one: use the kernel's 64-bit layout.
++        if (sizeof(time_t) > sizeof(long)) {
++            struct { qint64 tv_sec, tv_nsec; } ts = { nstimeout / 1000000000,
++                                                    nstimeout % 1000000000 };
++            int r = _q_futex(addr(&futex), FUTEX_WAIT, qintptr(expectedValue), quintptr(&ts),
++                             nullptr, 0, __NR_futex_time64);
++            return r == 0 || errno != ETIMEDOUT;
++        }
++#  endif
+         struct timespec ts;
+         ts.tv_sec = nstimeout / 1000 / 1000 / 1000;
+         ts.tv_nsec = nstimeout % (1000 * 1000 * 1000);
