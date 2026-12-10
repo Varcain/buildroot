@@ -104,3 +104,14 @@ if [ -x "$GCC" ] && [ -n "$PROGS" ]; then
 			-lmbedtls -lmbedx509 -lmbedcrypto
 	fi
 fi
+
+# A linker without the Thumb PLT fix (binutils patch "arm: set the Thumb bit of
+# PREL31 references to Thumb PLT entries") gives C++ personality routines even
+# addresses, and every C++ throw then faults. Refuse such a libstdc++.
+LIBSTDCXX="$TARGET/usr/lib/libstdc++.so.6"
+if [ -e "$LIBSTDCXX" ] && "$HOST_DIR/bin/arm-buildroot-uclinuxfdpiceabi-readelf" -u "$LIBSTDCXX" |
+	grep -qE 'Personality routine: 0x[0-9a-f]*[02468ace]( |$)'; then
+	echo "libstdc++.so.6 has even personality routine addresses: the linker lacks the" \
+		"Thumb PLT fix; rebuild the toolchain with a patched binutils" >&2
+	exit 1
+fi
