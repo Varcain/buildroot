@@ -1,0 +1,219 @@
+From: oveRTOS
+Date: Wed, 10 Dec 2026 12:00:00 +0100
+Subject: [PATCH] linuxthreads: honour the condition variable clock
+
+pthread_condattr_setclock() accepts CLOCK_MONOTONIC when the kernel
+answers clock_getres() for it, but LinuxThreads' pthread_cond_t has no
+field to keep the clock and pthread_cond_init() ignores the attribute:
+pthread_cond_timedwait() always measures the deadline on the realtime
+clock.  A program that sets the monotonic clock and passes a monotonic
+deadline, as Qt does on Linux, then sees every timed wait expire at
+once, since the monotonic deadline lies far in the realtime past.
+
+Keep the clock in pthread_cond_t and let the timed suspend measure the
+time left on the clock it is given, with clock_gettime() in place of
+gettimeofday().  Condition variables pass their own clock; semaphores,
+timed mutex locks and timed joins keep the realtime clock POSIX gives
+them.  Measuring on the chosen clock at every pass also keeps a
+monotonic wait immune to steps of the wall clock.
+
+This grows pthread_cond_t from 12 to 16 bytes and changes the ABI:
+everything built against the old layout has to be rebuilt.
+
+Upstream: Not yet submitted
+---
+--- a/libpthread/linuxthreads/condvar.c
++++ b/libpthread/linuxthreads/condvar.c
+@@ -27,10 +27,13 @@
+ #include "restart.h"
+ 
+ int pthread_cond_init(pthread_cond_t *cond,
+-                      const pthread_condattr_t *cond_attr attribute_unused)
++                      const pthread_condattr_t *cond_attr)
+ {
+   __pthread_init_lock(&cond->__c_lock);
+   cond->__c_waiting = NULL;
++  cond->__c_clock = CLOCK_REALTIME;
++  if (cond_attr != NULL)
++    pthread_condattr_getclock(cond_attr, &cond->__c_clock);
+   return 0;
+ }
+ libpthread_hidden_def(pthread_cond_init)
+@@ -180,7 +183,7 @@
+   spurious_wakeup_count = 0;
+   while (1)
+     {
+-      if (!timedsuspend(self, abstime)) {
++      if (!timedsuspend(self, cond->__c_clock, abstime)) {
+ 	int was_on_queue;
+ 
+ 	/* __pthread_lock will queue back any spurious restarts that
+--- a/libpthread/linuxthreads/internals.h
++++ b/libpthread/linuxthreads/internals.h
+@@ -507,11 +507,11 @@
+ 
+ extern void __pthread_restart_old(pthread_descr th) attribute_hidden;
+ extern void __pthread_suspend_old(pthread_descr self) attribute_hidden;
+-extern int __pthread_timedsuspend_old(pthread_descr self, const struct timespec *abstime) attribute_hidden;
++extern int __pthread_timedsuspend_old(pthread_descr self, clockid_t clock, const struct timespec *abstime) attribute_hidden;
+ 
+ extern void __pthread_restart_new(pthread_descr th) attribute_hidden;
+ extern void __pthread_suspend_new(pthread_descr self) attribute_hidden;
+-extern int __pthread_timedsuspend_new(pthread_descr self, const struct timespec *abstime) attribute_hidden;
++extern int __pthread_timedsuspend_new(pthread_descr self, clockid_t clock, const struct timespec *abstime) attribute_hidden;
+ 
+ extern void __pthread_wait_for_restart_signal(pthread_descr self) attribute_hidden;
+ 
+--- a/libpthread/linuxthreads/join.c
++++ b/libpthread/linuxthreads/join.c
+@@ -288,7 +288,7 @@
+     }
+ 
+   PDEBUG("before suspend\n");
+-    result = (timedsuspend(self, abstime) == 0) ? ETIMEDOUT : 0;
++    result = (timedsuspend(self, CLOCK_REALTIME, abstime) == 0) ? ETIMEDOUT : 0;
+   PDEBUG("after suspend\n");
+     /* Deregister extrication interface */
+     __pthread_set_own_extricate_if(self, 0);
+--- a/libpthread/linuxthreads/pthread.c
++++ b/libpthread/linuxthreads/pthread.c
+@@ -205,7 +205,7 @@
+ static void pthread_handle_sigcancel(int sig);
+ static void pthread_handle_sigrestart(int sig);
+ static void pthread_handle_sigdebug(int sig);
+-int __pthread_timedsuspend_new(pthread_descr self, const struct timespec *abstime);
++int __pthread_timedsuspend_new(pthread_descr self, clockid_t clock, const struct timespec *abstime);
+ 
+ /* Signal numbers used for the communication.
+    In these variables we keep track of the used variables.  If the
+@@ -224,14 +224,14 @@
+ int __pthread_sig_debug = __SIGRTMIN + 2;
+ void (*__pthread_restart)(pthread_descr) = __pthread_restart_new;
+ void (*__pthread_suspend)(pthread_descr) = __pthread_wait_for_restart_signal;
+-int (*__pthread_timedsuspend)(pthread_descr, const struct timespec *) = __pthread_timedsuspend_new;
++int (*__pthread_timedsuspend)(pthread_descr, clockid_t, const struct timespec *) = __pthread_timedsuspend_new;
+ #else
+ int __pthread_sig_restart = SIGUSR1;
+ int __pthread_sig_cancel = SIGUSR2;
+ int __pthread_sig_debug;
+ void (*__pthread_restart)(pthread_descr) = __pthread_restart_old;
+ void (*__pthread_suspend)(pthread_descr) = __pthread_suspend_old;
+-int (*__pthread_timedsuspend)(pthread_descr, const struct timespec *) = __pthread_timedsuspend_old;
++int (*__pthread_timedsuspend)(pthread_descr, clockid_t, const struct timespec *) = __pthread_timedsuspend_old;
+ 
+ #endif
+ #endif
+@@ -896,7 +896,8 @@
+ }
+ 
+ int
+-__pthread_timedsuspend_old(pthread_descr self, const struct timespec *abstime)
++__pthread_timedsuspend_old(pthread_descr self, clockid_t clock,
++			   const struct timespec *abstime)
+ {
+   sigset_t unblock, initial_mask;
+   int was_signalled = 0;
+@@ -915,12 +916,12 @@
+       sigprocmask(SIG_UNBLOCK, &unblock, &initial_mask);
+ 
+       while (1) {
+-	struct timeval now;
++	struct timespec now;
+ 	struct timespec reltime;
+ 
+ 	/* Compute a time offset relative to now.  */
+-	gettimeofday (&now, NULL);
+-	reltime.tv_nsec = abstime->tv_nsec - now.tv_usec * 1000;
++	clock_gettime (clock, &now);
++	reltime.tv_nsec = abstime->tv_nsec - now.tv_nsec;
+ 	reltime.tv_sec = abstime->tv_sec - now.tv_sec;
+ 	if (reltime.tv_nsec < 0) {
+ 	  reltime.tv_nsec += 1000000000;
+@@ -985,7 +986,8 @@
+     kill(th->p_pid, __pthread_sig_restart);
+ }
+ 
+-int __pthread_timedsuspend_new(pthread_descr self, const struct timespec *abstime)
++int __pthread_timedsuspend_new(pthread_descr self, clockid_t clock,
++			       const struct timespec *abstime)
+ {
+     sigset_t unblock, initial_mask;
+     int was_signalled = 0;
+@@ -1000,12 +1002,12 @@
+ 	sigprocmask(SIG_UNBLOCK, &unblock, &initial_mask);
+ 
+ 	while (1) {
+-	    struct timeval now;
++	    struct timespec now;
+ 	    struct timespec reltime;
+ 
+ 	    /* Compute a time offset relative to now.  */
+-	    gettimeofday (&now, NULL);
+-	    reltime.tv_nsec = abstime->tv_nsec - now.tv_usec * 1000;
++	    clock_gettime (clock, &now);
++	    reltime.tv_nsec = abstime->tv_nsec - now.tv_nsec;
+ 	    reltime.tv_sec = abstime->tv_sec - now.tv_sec;
+ 	    if (reltime.tv_nsec < 0) {
+ 		reltime.tv_nsec += 1000000000;
+--- a/libpthread/linuxthreads/restart.h
++++ b/libpthread/linuxthreads/restart.h
+@@ -38,13 +38,13 @@
+ #endif
+ }
+ 
+-static __inline__ int timedsuspend(pthread_descr self,
++static __inline__ int timedsuspend(pthread_descr self, clockid_t clock,
+ 		const struct timespec *abstime)
+ {
+   /* See pthread.c */
+ #if __ASSUME_REALTIME_SIGNALS
+-  return __pthread_timedsuspend_new(self, abstime);
++  return __pthread_timedsuspend_new(self, clock, abstime);
+ #else
+-  return __pthread_timedsuspend(self, abstime);
++  return __pthread_timedsuspend(self, clock, abstime);
+ #endif
+ }
+--- a/libpthread/linuxthreads/semaphore.c
++++ b/libpthread/linuxthreads/semaphore.c
+@@ -248,7 +248,7 @@
+ 
+   while (1)
+     {
+-      if (timedsuspend(self, abstime) == 0) {
++      if (timedsuspend(self, CLOCK_REALTIME, abstime) == 0) {
+ 	int was_on_queue;
+ 
+ 	/* __pthread_lock will queue back any spurious restarts that
+--- a/libpthread/linuxthreads/spinlock.c
++++ b/libpthread/linuxthreads/spinlock.c
+@@ -502,7 +502,7 @@
+      queue. If we fail, it means the owner gave us the lock. */
+ 
+   if (oldstatus != 0) {
+-    if (timedsuspend(self, abstime) == 0) {
++    if (timedsuspend(self, CLOCK_REALTIME, abstime) == 0) {
+       if (!testandset(&p_wait_node->abandoned))
+ 	return 0; /* Timeout! */
+ 
+--- a/libpthread/linuxthreads/sysdeps/pthread/bits/pthreadtypes.h
++++ b/libpthread/linuxthreads/sysdeps/pthread/bits/pthreadtypes.h
+@@ -62,6 +62,7 @@
+ {
+   struct _pthread_fastlock __c_lock; /* Protect against concurrent access */
+   _pthread_descr __c_waiting;        /* Threads waiting on this condition */
++  int __c_clock;                     /* Clock of pthread_cond_timedwait */
+ } pthread_cond_t;
+ 
+ 
+--- a/libpthread/linuxthreads/sysdeps/pthread/pthread.h
++++ b/libpthread/linuxthreads/sysdeps/pthread/pthread.h
+@@ -40,7 +40,7 @@
+   {0, 0, 0, PTHREAD_MUTEX_ADAPTIVE_NP, __LOCK_INITIALIZER}
+ #endif
+ 
+-#define PTHREAD_COND_INITIALIZER {__LOCK_INITIALIZER, 0}
++#define PTHREAD_COND_INITIALIZER {__LOCK_INITIALIZER, 0, 0}
+ 
+ #if defined __USE_UNIX98 || defined __USE_XOPEN2K
+ # define PTHREAD_RWLOCK_INITIALIZER \
