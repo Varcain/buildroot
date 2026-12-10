@@ -1,0 +1,36 @@
+From: oveRTOS
+Date: Thu, 10 Dec 2026 01:30:00 +0100
+Subject: [PATCH] arm: set the Thumb bit of PREL31 references to Thumb PLT
+ entries
+
+On Thumb-only targets (M-profile), PLT entries are Thumb code, FDPIC
+ones included. A PREL31 relocation redirected to such an entry got the
+entry's plain address, without the Thumb bit that a PREL31 reference
+to any other Thumb function carries.
+
+C++ exception tables use PREL31 to name their personality routine,
+__gxx_personality_v0, which lives in libstdc++.so and so is reached
+through the PLT. The unwinder calls that address and, with bit 0
+clear, the core leaves Thumb state and faults: every C++ throw in a
+dynamically linked program crashed on Cortex-M FDPIC. The exception
+tables of libstdc++.so itself name the routine the same way.
+
+Set bit 0 when a PREL31 relocation is redirected to a PLT entry on a
+Thumb-only target.
+
+Upstream: Not yet submitted
+---
+--- a/bfd/elf32-arm.c
++++ b/bfd/elf32-arm.c
+@@ -10580,6 +10580,11 @@
+ 	  value = (splt->output_section->vma
+ 		   + splt->output_offset
+ 		   + plt_offset);
++	  /* Thumb-only targets have Thumb PLT entries, so a PREL31
++	     reference to one (an EHABI personality routine) must carry
++	     the Thumb bit like a reference to any other Thumb function.  */
++	  if (r_type == R_ARM_PREL31 && using_thumb_only (globals))
++	    value |= 1;
+ 	  *unresolved_reloc_p = false;
+ 	  return _bfd_final_link_relocate (howto, input_bfd, input_section,
+ 					   contents, rel->r_offset, value,
