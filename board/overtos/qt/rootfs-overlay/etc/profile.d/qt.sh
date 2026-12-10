@@ -1,8 +1,11 @@
 # Qt 5 on the Linux personality: draw on /dev/fb0 (no VT to switch), read
-# the touch panel on /dev/input/event0, and use the Bitstream Vera fonts.
+# the touch panel on /dev/input/event0, and take the fonts from Bitstream
+# Vera when the image has it, otherwise from qtmusic.
 export QT_QPA_PLATFORM=linuxfb:fb=/dev/fb0:nographicsmodeswitch
 export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=/dev/input/event0
-export QT_QPA_FONTDIR=/usr/share/fonts/ttf-bitstream-vera
+QT_QPA_FONTDIR=/usr/share/fonts/ttf-bitstream-vera
+[ -d $QT_QPA_FONTDIR ] || QT_QPA_FONTDIR=/usr/share/qtmusic
+export QT_QPA_FONTDIR
 # Qt Quick draws with its software renderer (there is no OpenGL). Its
 # JavaScript JIT would run code from data memory, which the MPU makes
 # non-executable: interpret instead.
