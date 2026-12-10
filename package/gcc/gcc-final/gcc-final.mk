@@ -101,6 +101,14 @@ else
 HOST_GCC_FINAL_CONF_OPTS += --disable-libgomp
 endif
 
+# On uclinux targets libstdc++'s default time check skips libc's
+# clock_gettime() and calls the clock_gettime syscall, whose timespec
+# has a 32-bit tv_sec even when libc's time_t is 64 bits. Make it
+# check libc instead.
+ifneq ($(findstring uclinux,$(GNU_TARGET_NAME)),)
+HOST_GCC_FINAL_CONF_OPTS += --enable-libstdcxx-time=yes
+endif
+
 # End with user-provided options, so that they can override previously
 # defined options.
 HOST_GCC_FINAL_CONF_OPTS += \

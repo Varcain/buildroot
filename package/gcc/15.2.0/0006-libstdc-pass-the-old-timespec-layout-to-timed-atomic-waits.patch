@@ -1,0 +1,48 @@
+From: oveRTOS
+Date: Thu, 10 Dec 2026 16:00:00 +0100
+Subject: [PATCH] libstdc++: pass the old timespec layout to timed atomic waits
+
+__platform_wait_until_impl() puts an absolute timeout in a struct
+timespec and passes it to SYS_futex, which reads the old timespec
+layout with a long tv_sec.  When libc's time_t is 64 bits on a 32-bit
+target, as with uClibc-ng time64 support, the two layouts differ and
+the kernel reads a wrong deadline: the wait times out early, or fails
+with EINVAL and ends in std::terminate().
+
+Where SYS_futex_time64 exists, copy the deadline into the old layout,
+saturating the seconds, as futex.cc already does.  The deadline is on
+steady_clock, so its seconds fit in a long in practice.
+
+Upstream: Not yet submitted (time64 futex use: https://gcc.gnu.org/PR93421)
+---
+--- a/libstdc++-v3/include/bits/atomic_timed_wait.h
++++ b/libstdc++-v3/include/bits/atomic_timed_wait.h
+@@ -86,11 +86,28 @@
+ 	auto __s = chrono::time_point_cast<chrono::seconds>(__atime);
+ 	auto __ns = chrono::duration_cast<chrono::nanoseconds>(__atime - __s);
+ 
++#if defined(SYS_futex_time64) && SYS_futex_time64 != SYS_futex
++	// SYS_futex reads the old timespec with a long tv_sec, which libc's
++	// timespec no longer matches when its time_t is 64 bits.  Pass the
++	// old layout, as futex.cc does.
++	struct { long tv_sec; long tv_nsec; } __rt;
++	if (__s.time_since_epoch().count() > __gnu_cxx::__int_traits<long>::__max)
++	  {
++	    __rt.tv_sec = __gnu_cxx::__int_traits<long>::__max;
++	    __rt.tv_nsec = 999999999;
++	  }
++	else
++	  {
++	    __rt.tv_sec = __s.time_since_epoch().count();
++	    __rt.tv_nsec = __ns.count();
++	  }
++#else
+ 	struct timespec __rt =
+ 	{
+ 	  static_cast<std::time_t>(__s.time_since_epoch().count()),
+ 	  static_cast<long>(__ns.count())
+ 	};
++#endif
+ 
+ 	auto __e = syscall (SYS_futex, __addr,
+ 			    static_cast<int>(__futex_wait_flags::
