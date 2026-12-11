@@ -34,12 +34,13 @@ constexpr int listScroll = 272, scrollSpeed = 136;
 const QColor textDark(0x50, 0x4d, 0x6d);
 const QColor textLight(0x8a, 0x86, 0xb8);
 
-// A cover premultiplied for fast drawing: only the shown ones are in RAM.
+// A cover drawn straight from the program's read-only data. A premultiplied
+// copy would blend faster but take 120 KiB of heap at every track change.
 QImage coverImage(int track)
 {
 	static const lv_image_dsc_t *const covers[] = {
 		&img_lv_demo_music_cover_1, &img_lv_demo_music_cover_2, &img_lv_demo_music_cover_3};
-	return lvImage(*covers[track]).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	return lvImage(*covers[track]);
 }
 } // namespace
 
@@ -279,11 +280,16 @@ void Player::paintEvent(QPaintEvent *)
 	p.setBrush(QColor(0xcc, 0xea, 0xf5));
 	p.drawRoundedRect(slider, 1.5, 1.5);
 	int knobX = slider.left() + slider.width() * qMin(seconds, t.seconds) / t.seconds;
-	QLinearGradient grad(slider.left(), 0, knobX, 0);
-	grad.setColorAt(0, QColor(0x56, 0x9a, 0xf8));
-	grad.setColorAt(1, QColor(0xa6, 0x66, 0xf1));
-	p.setBrush(grad);
-	p.drawRoundedRect(QRect(slider.left(), slider.top(), knobX - slider.left(), 3), 1.5, 1.5);
+	// Qt caches a colour table per gradient and painter opacity, so the bar
+	// waits for the intro fade to end (its animation ends on exactly 1).
+	if (knobX > slider.left() && contentOpacity == 1) {
+		QLinearGradient grad(slider.left(), 0, knobX, 0);
+		grad.setColorAt(0, QColor(0x56, 0x9a, 0xf8));
+		grad.setColorAt(1, QColor(0xa6, 0x66, 0xf1));
+		p.setBrush(grad);
+		p.drawRoundedRect(QRect(slider.left(), slider.top(), knobX - slider.left(), 3), 1.5,
+				  1.5);
+	}
 	p.setRenderHint(QPainter::Antialiasing, false);
 	static const QImage knob = LV_IMAGE(slider_knob);
 	p.drawImage(knobX - knob.width() / 2 - 1, slider.center().y() - knob.height() / 2, knob);
