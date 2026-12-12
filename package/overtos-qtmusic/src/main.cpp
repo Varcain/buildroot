@@ -12,6 +12,12 @@
 
 int main(int argc, char **argv)
 {
+	// With LinuxThreads each thread is its own process in the terminal's
+	// group, so main and Qt's touch thread both ran Qt's console signal
+	// handler and one Ctrl-Z stopped the player twice. Leave the signals
+	// to their default actions and the console cursor to the terminal.
+	qputenv("QT_QPA_NO_SIGNAL_HANDLER", "1");
+	qputenv("QT_QPA_PRESERVE_CONSOLE_STATE", "1");
 	QApplication app(argc, argv);
 	int id = QFontDatabase::addApplicationFont(QTMUSIC_DATADIR "/Montserrat-Medium.ttf");
 	if (id < 0) {
