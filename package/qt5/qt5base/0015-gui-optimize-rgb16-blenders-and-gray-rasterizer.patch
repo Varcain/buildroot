@@ -1,0 +1,81 @@
+From: oveRTOS
+Date: Sun, 13 Dec 2026 02:40:00 +0100
+Subject: [PATCH] gui: optimize RGB16 blenders and gray rasterizer under -Os
+
+When Qt is built for size (-Os), GCC leaves the small
+qConvertRgb32To16() helper and the ARGB32-on-RGB16 pixel write
+methods out of line, causing two out-of-line calls per pixel inside
+qt_scale_image_16bit() and an out-of-line call per opaque pixel in
+qt_blend_argb32_on_rgb16().  The antialiased scanline rasterizer
+(qgrayraster.c) also stays hot under software rendering.
+
+Mark qConvertRgb32To16() and the ARGB32-on-RGB16 write() helpers
+Q_ALWAYS_INLINE so the inner pixel loops stay free of out-of-line
+function calls under -Os.  Compile qgrayraster.c with -O2 in release
+builds on GCC and Clang via a qmake extra compiler only when the
+effective optimization flag in QMAKE_CFLAGS is -Os (preserving -O0,
+-Og, -O3, and -Ofast).
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+diff --git a/src/gui/painting/painting.pri b/src/gui/painting/painting.pri
+index bb0fc0f..9a7259a 100644
+--- a/src/gui/painting/painting.pri
++++ b/src/gui/painting/painting.pri
+@@ -172,4 +172,21 @@ gcc:equals(QT_GCC_MAJOR_VERSION, 5) {
+     }
+ }
+ 
++# Compile the antialiased scanline rasterizer at -O2 when Qt is built for size (-Os).
++hot_raster_opt = $$find(QMAKE_CFLAGS, ^-O)
++hot_raster_opt = $$last(hot_raster_opt)
++gcc:!CONFIG(debug, debug|release):equals(hot_raster_opt, -Os) {
++    SOURCES -= painting/qgrayraster.c
++    HOT_RASTER_C_SOURCES = painting/qgrayraster.c
++
++    hot_raster_c.commands = $(CC) -c $(CFLAGS) -O2 $(INCPATH) -o ${QMAKE_FILE_OUT} ${QMAKE_FILE_IN}
++    hot_raster_c.dependency_type = TYPE_C
++    hot_raster_c.output = ${QMAKE_VAR_OBJECTS_DIR}${QMAKE_FILE_BASE}$${first(QMAKE_EXT_OBJ)}
++    hot_raster_c.input = HOT_RASTER_C_SOURCES
++    hot_raster_c.variable_out = OBJECTS
++    hot_raster_c.name = compiling[O2] ${QMAKE_FILE_IN}
++
++    QMAKE_EXTRA_COMPILERS += hot_raster_c
++}
++
+ include($$PWD/../../3rdparty/zlib_dependency.pri)
+diff --git a/src/gui/painting/qblendfunctions.cpp b/src/gui/painting/qblendfunctions.cpp
+index 348eceb..e92ae66 100644
+--- a/src/gui/painting/qblendfunctions.cpp
++++ b/src/gui/painting/qblendfunctions.cpp
+@@ -92,7 +92,7 @@ struct Blend_RGB16_on_RGB16_ConstAlpha {
+ };
+ 
+ struct Blend_ARGB32_on_RGB16_SourceAlpha {
+-    inline void write(quint16 *dst, quint32 src) {
++    Q_ALWAYS_INLINE void write(quint16 *dst, quint32 src) {
+         const quint8 alpha = qAlpha(src);
+         if (alpha) {
+             quint16 s = qConvertRgb32To16(src);
+@@ -110,7 +110,7 @@ struct Blend_ARGB32_on_RGB16_SourceAndConstAlpha {
+         m_alpha = (alpha * 255) >> 8;
+     }
+ 
+-    inline void write(quint16 *dst, quint32 src) {
++    Q_ALWAYS_INLINE void write(quint16 *dst, quint32 src) {
+         src = BYTE_MUL(src, m_alpha);
+         const quint8 alpha = qAlpha(src);
+         if(alpha) {
+diff --git a/src/gui/painting/qdrawhelper_p.h b/src/gui/painting/qdrawhelper_p.h
+index b90d0b3..f646e1e 100644
+--- a/src/gui/painting/qdrawhelper_p.h
++++ b/src/gui/painting/qdrawhelper_p.h
+@@ -963,7 +963,7 @@ inline void qt_rectfill(T *dest, T value,
+     }
+ }
+ 
+-inline ushort qConvertRgb32To16(uint c)
++Q_ALWAYS_INLINE ushort qConvertRgb32To16(uint c)
+ {
+    return (((c) >> 3) & 0x001f)
+        | (((c) >> 5) & 0x07e0)
