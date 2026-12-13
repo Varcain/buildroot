@@ -44,6 +44,11 @@ QT5BASE_CONFIGURE_OPTS += -no-optimize-debug
 QT5BASE_CFLAGS = $(TARGET_CFLAGS)
 QT5BASE_CXXFLAGS = $(TARGET_CXXFLAGS)
 
+QT5BASE_LXP_UAPI = $(firstword $(wildcard $(TOPDIR)/../modules/lxp/include/uapi $(TOPDIR)/../oveRTOS/modules/lxp/include/uapi))
+ifneq ($(QT5BASE_LXP_UAPI),)
+QT5BASE_CXXFLAGS += -I$(realpath $(QT5BASE_LXP_UAPI))
+endif
+
 ifeq ($(BR2_TOOLCHAIN_HAS_GCC_BUG_90620),y)
 QT5BASE_CFLAGS += -O0
 QT5BASE_CXXFLAGS += -O0

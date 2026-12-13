@@ -1,0 +1,340 @@
+From: oveRTOS
+Date: Sun, 13 Dec 2026 02:00:00 +0100
+Subject: [PATCH] linuxfb: blit unmapped single-window rects directly
+
+When the framebuffer cannot be mapped, flushing each redraw through
+QFbScreen::doRedraw() copies every dirty rectangle from the window
+backing store into mScreenImage and then writes full horizontal bands
+to the device with pwrite().
+
+For an unmapped framebuffer, use the LXP_FBIO_DMA2D_BLIT ioctl when
+<lxp/fbio.h> is available and the format is RGB565.  On any ioctl
+failure other than EINTR, disable the blit for the remainder of the
+session (logging a warning unless errno is ENOTTY or ENOSYS) and fall
+back to pwrite() for that rectangle and subsequent ones.
+
+When a single visible fullscreen window owns the screen without an
+active cursor, flush dirty rectangles directly from its backing store,
+defer allocating mScreenImage until compositing is actually required,
+and serve grabWindow() from that backing store while mScreenImage is
+not valid.
+
+Upstream: Not applicable (Qt 5.15 is out of community maintenance)
+---
+diff --git a/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp b/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp
+index 4a3ed74..244eac9 100644
+--- a/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp
++++ b/src/plugins/platforms/linuxfb/qlinuxfbscreen.cpp
+@@ -40,6 +40,7 @@
+ #include "qlinuxfbscreen.h"
+ #include <QtFbSupport/private/qfbcursor_p.h>
+ #include <QtFbSupport/private/qfbwindow_p.h>
++#include <QtFbSupport/private/qfbbackingstore_p.h>
+ #include <QtCore/QFile>
+ #include <QtCore/QRegularExpression>
+ #include <QtGui/QPainter>
+@@ -60,6 +61,9 @@
+ #include <stdio.h>
+ #include <limits.h>
+ #include <signal.h>
++#ifdef LXP_FBIO_DMA2D_BLIT
++#include <stdint.h>
++#endif
+ 
+ #include <linux/fb.h>
+ 
+@@ -389,6 +393,9 @@ bool QLinuxFbScreen::initialize()
+     mDepth = determineDepth(vinfo);
+     mBytesPerLine = finfo.line_length;
+     QRect geometry = determineGeometry(vinfo, userGeometry);
++#ifdef LXP_FBIO_DMA2D_BLIT
++    mFbOrigin = geometry.topLeft();
++#endif
+     mGeometry = QRect(QPoint(0, 0), geometry.size());
+     mFormat = determineFormat(vinfo, mDepth);
+     mPhysicalSize = determinePhysicalSize(vinfo, userMmSize, geometry.size());
+@@ -407,9 +414,12 @@ bool QLinuxFbScreen::initialize()
+     mMmap.offset = geometry.y() * mBytesPerLine + geometry.x() * mDepth / 8;
+     mMmap.data = mWriteToFb ? nullptr : data + mMmap.offset;
+ 
+-    QFbScreen::initializeCompositor();
+-    if (!mWriteToFb)
++    if (mWriteToFb) {
++        scheduleUpdate();
++    } else {
++        QFbScreen::initializeCompositor();
+         mFbScreenImage = QImage(mMmap.data, geometry.width(), geometry.height(), mBytesPerLine, mFormat);
++    }
+ 
+     mCursor = new QFbCursor(this);
+ 
+@@ -423,39 +433,131 @@ bool QLinuxFbScreen::initialize()
+     return true;
+ }
+ 
+-QRegion QLinuxFbScreen::doRedraw()
++QFbWindow *QLinuxFbScreen::directFullscreenWindow(bool ignoreCursorDirty) const
+ {
+-    QRegion touched = QFbScreen::doRedraw();
++    if (mCursor && (mCursor->isOnScreen() || (!ignoreCursorDirty && mCursor->isDirty())))
++        return nullptr;
++
++    QFbWindow *visible = nullptr;
++    for (QFbWindow *w : mWindowStack) {
++        if (!w->window() || !w->window()->isVisible())
++            continue;
++        if (visible)
++            return nullptr;
++        visible = w;
++    }
++    if (!visible || visible->geometry() != mGeometry || !visible->backingStore())
++        return nullptr;
++    return visible;
++}
+ 
+-    if (touched.isEmpty())
+-        return touched;
++void QLinuxFbScreen::flushToFb(const QImage &image, const QRegion &touched)
++{
++    const int depth = image.depth();
++    const bool wholeLines = image.bytesPerLine() == mBytesPerLine
++            && image.width() * depth / 8 == mBytesPerLine;
++#ifdef LXP_FBIO_DMA2D_BLIT
++    const bool canBlitFormat = mFormat == QImage::Format_RGB16
++            && image.format() == QImage::Format_RGB16
++            && (image.bytesPerLine() & 1) == 0;
++#endif
++    for (QRect rect : touched) {
++        rect &= image.rect();
++        if (rect.isEmpty())
++            continue;
++#ifdef LXP_FBIO_DMA2D_BLIT
++        if (mBlitEnabled && canBlitFormat) {
++            const int dstX = mFbOrigin.x() + rect.x();
++            const int dstY = mFbOrigin.y() + rect.y();
++            const uintptr_t srcAddr = reinterpret_cast<uintptr_t>(
++                    image.constScanLine(rect.y()) + rect.x() * 2);
++            if (dstX >= 0 && dstY >= 0 && static_cast<uint32_t>(srcAddr) == srcAddr) {
++                struct lxp_fb_blit b;
++                b.src = static_cast<uint32_t>(srcAddr);
++                b.src_stride = static_cast<uint32_t>(image.bytesPerLine());
++                b.x = static_cast<uint32_t>(dstX);
++                b.y = static_cast<uint32_t>(dstY);
++                b.w = static_cast<uint32_t>(rect.width());
++                b.h = static_cast<uint32_t>(rect.height());
++                int rc;
++                do {
++                    rc = ioctl(mFbFd, LXP_FBIO_DMA2D_BLIT, &b);
++                } while (rc < 0 && errno == EINTR);
++                if (rc == 0)
++                    continue;
++                if (errno != ENOTTY && errno != ENOSYS)
++                    qErrnoWarning(errno, "Failed to blit to the framebuffer, writing to it instead");
++                mBlitEnabled = false;
++            }
++        }
++#endif
++        const off_t offset = mMmap.offset + off_t(rect.y()) * mBytesPerLine;
++        if (wholeLines) {
++            writeFb(mFbFd, image.constScanLine(rect.y()), offset,
++                    size_t(rect.height()) * mBytesPerLine);
++            continue;
++        }
++        const int first = rect.x() * depth / 8;
++        const int len = ((rect.x() + rect.width()) * depth + 7) / 8 - first;
++        for (int y = 0; y < rect.height(); ++y)
++            writeFb(mFbFd, image.constScanLine(rect.y() + y) + first,
++                    offset + off_t(y) * mBytesPerLine + first, len);
++    }
++}
+ 
++QRegion QLinuxFbScreen::doRedraw()
++{
+     if (mWriteToFb) {
+-        // The screen image has the framebuffer's format: write the rows
+-        // each rectangle touched, in one go when its lines are the
+-        // device's lines.
+-        const int depth = mScreenImage.depth();
+-        const bool wholeLines = mScreenImage.bytesPerLine() == mBytesPerLine
+-                && mScreenImage.width() * depth / 8 == mBytesPerLine;
+-        for (QRect rect : touched) {
+-            rect &= mScreenImage.rect();
+-            if (rect.isEmpty())
+-                continue;
+-            const off_t offset = mMmap.offset + off_t(rect.y()) * mBytesPerLine;
+-            if (wholeLines) {
+-                writeFb(mFbFd, mScreenImage.constScanLine(rect.y()), offset,
+-                        size_t(rect.height()) * mBytesPerLine);
+-                continue;
++        if (QFbWindow *direct = directFullscreenWindow()) {
++            if (mRepaintRegion.isEmpty())
++                return QRegion();
++            QFbBackingStore *bs = direct->backingStore();
++            QRegion touched;
++            bool flushed = false;
++            bs->lock();
++            {
++                const QImage img = bs->image();
++                if (img.format() == mFormat && img.size() == mGeometry.size()
++                        && !img.hasAlphaChannel()) {
++                    touched = mRepaintRegion & QRect(QPoint(0, 0), mGeometry.size());
++                    mRepaintRegion = QRegion();
++                    if (!touched.isEmpty())
++                        flushToFb(img, touched);
++                    flushed = true;
++                }
++            }
++            bs->unlock();
++            if (flushed) {
++                if (!touched.isEmpty())
++                    mScreenImageValid = false;
++                return touched;
+             }
+-            const int first = rect.x() * depth / 8;
+-            const int len = ((rect.x() + rect.width()) * depth + 7) / 8 - first;
+-            for (int y = 0; y < rect.height(); ++y)
+-                writeFb(mFbFd, mScreenImage.constScanLine(rect.y() + y) + first,
+-                        offset + off_t(y) * mBytesPerLine + first, len);
++        }
++
++        if (mRepaintRegion.isEmpty() && (!mCursor || !mCursor->isDirty()))
++            return QRegion();
++
++        // Allocate once before QFbScreen::doRedraw() binds its private mPainter.
++        if (mScreenImage.isNull()) {
++            mScreenImage = QImage(mGeometry.size(), mFormat);
++            mScreenImageValid = false;
++        }
++        if (!mScreenImageValid)
++            mRepaintRegion += QRect(QPoint(0, 0), mGeometry.size());
++
++        const QRegion touched = QFbScreen::doRedraw();
++        if (!touched.isEmpty()) {
++            mScreenImageValid = true;
++            flushToFb(mScreenImage, touched);
+         }
+         return touched;
+     }
+ 
++    QRegion touched = QFbScreen::doRedraw();
++
++    if (touched.isEmpty())
++        return touched;
++
+     if (!mBlitter)
+         mBlitter = new QPainter(&mFbScreenImage);
+ 
+@@ -466,11 +568,9 @@ QRegion QLinuxFbScreen::doRedraw()
+     return touched;
+ }
+ 
+-// grabWindow() grabs "from the screen" not from the backingstores.
+-// In linuxfb's case it will also include the mouse cursor.
+-QPixmap QLinuxFbScreen::grabWindow(WId wid, int x, int y, int width, int height) const
++static QPixmap grabFromImage(const QImage &image, const QFbWindow *window, WId wid,
++                             int x, int y, int width, int height)
+ {
+-    const QImage &image = mWriteToFb ? mScreenImage : mFbScreenImage;
+     if (!wid) {
+         if (width < 0)
+             width = image.width() - x;
+@@ -479,7 +579,6 @@ QPixmap QLinuxFbScreen::grabWindow(WId wid, int x, int y, int width, int height)
+         return QPixmap::fromImage(image).copy(x, y, width, height);
+     }
+ 
+-    QFbWindow *window = windowForId(wid);
+     if (window) {
+         const QRect geom = window->geometry();
+         if (width < 0)
+@@ -487,13 +586,45 @@ QPixmap QLinuxFbScreen::grabWindow(WId wid, int x, int y, int width, int height)
+         if (height < 0)
+             height = geom.height() - y;
+         QRect rect(geom.topLeft() + QPoint(x, y), QSize(width, height));
+-        rect &= window->geometry();
++        rect &= geom;
+         return QPixmap::fromImage(image).copy(rect);
+     }
+ 
+     return QPixmap();
+ }
+ 
++// grabWindow() grabs "from the screen" not from the backingstores.
++// In linuxfb's case it will also include the mouse cursor.
++QPixmap QLinuxFbScreen::grabWindow(WId wid, int x, int y, int width, int height) const
++{
++    if (mWriteToFb && !mScreenImageValid) {
++        if (QFbWindow *direct = directFullscreenWindow(true)) {
++            if (!wid || windowForId(wid) == direct) {
++                QFbBackingStore *bs = direct->backingStore();
++                QPixmap result;
++                bool ok = false;
++                bs->lock();
++                {
++                    const QImage img = bs->image();
++                    if (img.format() == mFormat && img.size() == mGeometry.size()
++                            && !img.hasAlphaChannel()) {
++                        result = grabFromImage(img, direct, wid, x, y, width, height);
++                        ok = true;
++                    }
++                }
++                bs->unlock();
++                if (ok)
++                    return result;
++            }
++        }
++        if (mScreenImage.isNull())
++            return QPixmap();
++    }
++
++    const QImage &image = mWriteToFb ? mScreenImage : mFbScreenImage;
++    return grabFromImage(image, wid ? windowForId(wid) : nullptr, wid, x, y, width, height);
++}
++
+ QT_END_NAMESPACE
+ 
+ #include "moc_qlinuxfbscreen.cpp"
+diff --git a/src/plugins/platforms/linuxfb/qlinuxfbscreen.h b/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
+index 2546a68..d5165a4 100644
+--- a/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
++++ b/src/plugins/platforms/linuxfb/qlinuxfbscreen.h
+@@ -42,10 +42,17 @@
+ 
+ #include <QtFbSupport/private/qfbscreen_p.h>
+ 
++#if defined(__has_include)
++#if __has_include(<lxp/fbio.h>)
++#include <lxp/fbio.h>
++#endif
++#endif
++
+ QT_BEGIN_NAMESPACE
+ 
+ class QPainter;
+ class QFbCursor;
++class QFbWindow;
+ 
+ class QLinuxFbScreen : public QFbScreen
+ {
+@@ -61,6 +68,9 @@ public:
+     QRegion doRedraw() override;
+ 
+ private:
++    QFbWindow *directFullscreenWindow(bool ignoreCursorDirty = false) const;
++    void flushToFb(const QImage &image, const QRegion &touched);
++
+     QStringList mArgs;
+     int mFbFd;
+     int mTtyFd;
+@@ -75,7 +85,12 @@ private:
+     } mMmap;
+ 
+     QPainter *mBlitter;
++#ifdef LXP_FBIO_DMA2D_BLIT
++    QPoint mFbOrigin;
++    bool mBlitEnabled = true;
++#endif
+     bool mWriteToFb = false;
++    bool mScreenImageValid = false;
+ };
+ 
+ QT_END_NAMESPACE
