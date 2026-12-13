@@ -25,12 +25,12 @@ public:
 	// The demo's table of pseudo-random numbers.
 	static unsigned random(int i);
 
-	void paint(QPainter &p, QPoint center) const;
+	void paint(QPainter &p, QPoint center, int innerRadius = 0) const;
 	// The area the bars of the current frame cover.
 	QRect bounds(QPoint center) const;
 
 private:
-	void radii(unsigned *v) const;
+	void updateRadii();
 
 	const unsigned short (*data)[4] = nullptr;
 	int frames = 0;
@@ -38,4 +38,6 @@ private:
 	unsigned barOfs = 0, barRot = 0;
 	int bassCount = 0, lastBass = -1000;
 	const int *intro = nullptr;
+	unsigned cachedRadii[barCount] = {};
+	int cachedMaxR = restRadius;
 };

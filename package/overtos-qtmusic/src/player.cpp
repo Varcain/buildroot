@@ -387,8 +387,13 @@ void Player::paintEvent(QPaintEvent *event)
 
 	// The spectrum over the left column's boxes, the covers over the bars.
 	p.setOpacity(1);
-	if (spectrumShown && dirty.intersects(spectrum.bounds(spectrumCenter)))
-		spectrum.paint(p, spectrumCenter);
+	if (spectrumShown && dirty.intersects(spectrum.bounds(spectrumCenter))) {
+		int innerRadius = (!albumAnimating && !hasLeaving && album.opacity == 1.0 &&
+				   albumScale(album) >= 1.0)
+					  ? 66
+					  : 0;
+		spectrum.paint(p, spectrumCenter, innerRadius);
+	}
 	if (hasLeaving && dirty.intersects(albumBounds(leaving)))
 		drawAlbum(p, leaving);
 	if (dirty.intersects(albumBounds(album)))
