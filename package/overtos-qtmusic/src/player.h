@@ -55,6 +55,7 @@ private:
 		      const QString &text);
 	void drawCentered(QPainter &p, const QFont &font, QColor color, int left, int span,
 			  int baseline, const QString &text);
+	void loadActiveCover(int track);
 	qreal albumScale(const Album &album) const;
 	QRect albumBounds(const Album &album) const;
 	void drawAlbum(QPainter &p, const Album &album) const;
@@ -78,6 +79,7 @@ private:
 	int startFrame = 0, pausedFrame = 0;
 	QElapsedTimer clock;
 	QTimer frameTimer, secondTimer;
+	QImage activeCover;
 	Album album, leaving;
 	bool hasLeaving = false, albumAnimating = false;
 	// The intro: everything but the waves fades in; the bars bounce in.

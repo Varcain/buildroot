@@ -12,6 +12,7 @@
 #include <QPainter>
 #include <QRegion>
 #include <cmath>
+#include <cstring>
 
 // Positions as LVGL lays out the demo's landscape grid on the 480x312 panel:
 // the default theme's 12 px gaps make both columns 234 px wide and leave no
@@ -20,7 +21,12 @@ namespace {
 constexpr int panelWidth = 480, panelHeight = 312, columnWidth = 234;
 constexpr int titleY = 32, iconsY = 101, ctrlY = 137, handleY = 249;
 // The cover is centered in the 234x250 spectrum box of the right column.
+// Each 176x175 cover has a 16 px empty margin around its 144x144 art and is
+// opaque past radius 70 px around spectrumCenter.
 constexpr QPoint albumPos(275, 66), albumPivot(363, 153), spectrumCenter(363, 154);
+constexpr QRect coverCrop(16, 16, 144, 144);
+constexpr QPoint albumDrawPos = albumPos + coverCrop.topLeft();
+constexpr int spectrumInnerRadius = 66;
 const QRect prevRect(40, ctrlY + 7, 62, 62), playRect(78, ctrlY, 79, 77),
 	nextRect(134, ctrlY + 7, 62, 62), ctrlRect(19, ctrlY, 197, 77),
 	albumRect(275, 66, 176, 175), timeArea(0, ctrlY + 60, 220, 43),
@@ -40,17 +46,25 @@ constexpr int listScroll = 272, scrollSpeed = 136;
 const QColor textDark(0x50, 0x4d, 0x6d);
 const QColor textLight(0x8a, 0x86, 0xb8);
 
-// A cover drawn straight from the program's read-only data. A premultiplied
-// copy would blend faster but take 120 KiB of heap at every track change.
-QImage coverImage(int track)
+const lv_image_dsc_t &coverDsc(int track)
 {
 	static const lv_image_dsc_t *const covers[] = {
 		&img_lv_demo_music_cover_1, &img_lv_demo_music_cover_2, &img_lv_demo_music_cover_3};
-	return lvImage(*covers[track]);
+	return *covers[track];
+}
+
+// Cropped zero-copy view into a cover's read-only data (used for leaving covers).
+QImage rawCoverImage(int track)
+{
+	const lv_image_dsc_t &dsc = coverDsc(track);
+	int stride = int(dsc.header.stride);
+	const uchar *data = dsc.data + coverCrop.y() * stride + coverCrop.x() * 4;
+	return QImage(data, coverCrop.width(), coverCrop.height(), stride, QImage::Format_ARGB32);
 }
 } // namespace
 
-Player::Player(const QString &family, QWidget *parent) : QWidget(parent)
+Player::Player(const QString &family, QWidget *parent)
+	: QWidget(parent), activeCover(coverCrop.size(), QImage::Format_ARGB32_Premultiplied)
 {
 	small.setFamily(family);
 	small.setPixelSize(12);
@@ -61,7 +75,7 @@ Player::Player(const QString &family, QWidget *parent) : QWidget(parent)
 	updateTrackLabels();
 	updateTimeLabel();
 	prepareCentered(handleLabel, small, 0, panelWidth, handleY + smallAscent, "ALL TRACKS");
-	album.image = coverImage(track);
+	loadActiveCover(track);
 	spectrum.setTrack(track);
 	frameTimer.setInterval(refreshMs);
 	connect(&frameTimer, &QTimer::timeout, this, &Player::tick);
@@ -119,8 +133,9 @@ void Player::tick()
 	}
 	pausedFrame = frame;
 	QRect before = spectrum.bounds(spectrumCenter);
+	QRect prevAlbum = albumBounds(album);
 	spectrum.setFrame(frame);
-	update(before | spectrum.bounds(spectrumCenter) | albumRect.adjusted(-30, -30, 30, 30));
+	update(before | spectrum.bounds(spectrumCenter) | prevAlbum | albumBounds(album));
 }
 
 void Player::animate(qreal *value, qreal from, qreal to, int ms, int delay,
@@ -196,6 +211,7 @@ void Player::load(int id)
 	update(timeArea);
 	if (id == track)
 		return;
+	int prevTrack = track;
 	bool forward = (track + 1) % activeTrackCount == id;
 	track = id;
 	updateTrackLabels();
@@ -203,6 +219,7 @@ void Player::load(int id)
 	for (QVariantAnimation *a : findChildren<QVariantAnimation *>("album"))
 		a->deleteLater();
 	leaving = album;
+	leaving.image = rawCoverImage(prevTrack);
 	hasLeaving = true;
 	animate(&leaving.opacity, leaving.opacity, 0, 500, 0, QEasingCurve::Linear);
 	animate(&leaving.dx, 0, forward ? -panelWidth / 7 : panelWidth / 7, 500, 0, lvanim::easeOut());
@@ -211,7 +228,8 @@ void Player::load(int id)
 	QTimer::singleShot(500, this, [this, gen] { hasLeaving = hasLeaving && gen != generation; });
 
 	album = Album();
-	album.image = coverImage(track);
+	loadActiveCover(track);
+	update(spectrum.bounds(spectrumCenter));
 	spectrum.setTrack(track);
 	albumAnimating = true;
 	animate(&album.scale, 0.25, 1, 500, 100, lvanim::overshoot());
@@ -276,6 +294,26 @@ void Player::drawCentered(QPainter &p, const QFont &font, QColor color, int left
 	drawText(p, font, color, left + (span - w) / 2, baseline, text);
 }
 
+void Player::loadActiveCover(int id)
+{
+	// Drop our shared reference before writing so activeCover never detaches.
+	album.image = QImage();
+	const lv_image_dsc_t &dsc = coverDsc(id);
+	int stride = int(dsc.header.stride);
+	uchar *dstBits = activeCover.bits();
+	int dstStride = activeCover.bytesPerLine();
+	for (int y = 0; y < coverCrop.height(); y++) {
+		const uchar *src = dsc.data + (coverCrop.y() + y) * stride + coverCrop.x() * 4;
+		auto *dst = reinterpret_cast<QRgb *>(dstBits + y * dstStride);
+		for (int x = 0; x < coverCrop.width(); x++) {
+			QRgb px;
+			std::memcpy(&px, src + x * 4, sizeof(px));
+			dst[x] = qPremultiply(px);
+		}
+	}
+	album.image = activeCover;
+}
+
 qreal Player::albumScale(const Album &a) const
 {
 	// While playing, the cover pulses with the bass (LVGL scale 256 + bass).
@@ -287,7 +325,7 @@ qreal Player::albumScale(const Album &a) const
 QRect Player::albumBounds(const Album &a) const
 {
 	qreal scale = albumScale(a);
-	QPointF topLeft = albumPivot + QPointF(a.dx, 0) + QPointF(albumPos - albumPivot) * scale;
+	QPointF topLeft = albumPivot + QPointF(a.dx, 0) + QPointF(albumDrawPos - albumPivot) * scale;
 	QSizeF size = QSizeF(a.image.size()) * scale;
 	return QRectF(topLeft, size).toAlignedRect().adjusted(-1, -1, 1, 1);
 }
@@ -295,11 +333,15 @@ QRect Player::albumBounds(const Album &a) const
 void Player::drawAlbum(QPainter &p, const Album &a) const
 {
 	qreal scale = albumScale(a);
+	if (scale == 1.0 && a.dx == 0 && a.opacity == 1.0) {
+		p.drawImage(albumDrawPos, a.image);
+		return;
+	}
 	p.save();
 	p.setOpacity(a.opacity);
 	p.translate(albumPivot + QPointF(a.dx, 0));
 	p.scale(scale, scale);
-	p.drawImage(albumPos - albumPivot, a.image);
+	p.drawImage(albumDrawPos - albumPivot, a.image);
 	p.restore();
 }
 
@@ -390,7 +432,7 @@ void Player::paintEvent(QPaintEvent *event)
 	if (spectrumShown && dirty.intersects(spectrum.bounds(spectrumCenter))) {
 		int innerRadius = (!albumAnimating && !hasLeaving && album.opacity == 1.0 &&
 				   albumScale(album) >= 1.0)
-					  ? 66
+					  ? spectrumInnerRadius
 					  : 0;
 		spectrum.paint(p, spectrumCenter, innerRadius);
 	}
