@@ -5,8 +5,13 @@
 #include "lvanim.h"
 #include "tracks.h"
 
+#include <QFontMetrics>
+#include <QFontMetricsF>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
+#include <QRegion>
+#include <cmath>
 
 // Positions as LVGL lays out the demo's landscape grid on the 480x312 panel:
 // the default theme's 12 px gaps make both columns 234 px wide and leave no
@@ -17,8 +22,9 @@ constexpr int titleY = 32, iconsY = 101, ctrlY = 137, handleY = 249;
 // The cover is centered in the 234x250 spectrum box of the right column.
 constexpr QPoint albumPos(275, 66), albumPivot(363, 153), spectrumCenter(363, 154);
 const QRect prevRect(40, ctrlY + 7, 62, 62), playRect(78, ctrlY, 79, 77),
-	nextRect(134, ctrlY + 7, 62, 62), albumRect(275, 66, 176, 175),
-	timeArea(0, ctrlY + 60, columnWidth, 40);
+	nextRect(134, ctrlY + 7, 62, 62), ctrlRect(19, ctrlY, 197, 77),
+	albumRect(275, 66, 176, 175), timeArea(0, ctrlY + 60, 220, 43),
+	handlePill(229, handleY + 22, 23, 5);
 // Montserrat 12 and 16 as LVGL draws them: line height 15 and 18, baseline
 // 3 px above the bottom of the line.
 constexpr int smallAscent = 12, largeAscent = 15, largeLine = 18;
@@ -51,6 +57,10 @@ Player::Player(const QString &family, QWidget *parent) : QWidget(parent)
 	large.setFamily(family);
 	large.setPixelSize(16);
 	setGeometry(0, -20, panelWidth, panelHeight);
+	setAttribute(Qt::WA_OpaquePaintEvent);
+	updateTrackLabels();
+	updateTimeLabel();
+	prepareCentered(handleLabel, small, 0, panelWidth, handleY + smallAscent, "ALL TRACKS");
 	album.image = coverImage(track);
 	spectrum.setTrack(track);
 	frameTimer.setInterval(refreshMs);
@@ -59,6 +69,7 @@ Player::Player(const QString &family, QWidget *parent) : QWidget(parent)
 	secondTimer.setInterval(1000);
 	connect(&secondTimer, &QTimer::timeout, this, [this] {
 		seconds++;
+		updateTimeLabel();
 		update(timeArea);
 	});
 }
@@ -178,6 +189,7 @@ void Player::startIntro()
 void Player::load(int id)
 {
 	seconds = 0;
+	updateTimeLabel();
 	pausedFrame = 0;
 	startFrame = 0;
 	clock.restart();
@@ -186,6 +198,7 @@ void Player::load(int id)
 		return;
 	bool forward = (track + 1) % activeTrackCount == id;
 	track = id;
+	updateTrackLabels();
 	emit trackChanged(track);
 	for (QVariantAnimation *a : findChildren<QVariantAnimation *>("album"))
 		a->deleteLater();
@@ -207,6 +220,47 @@ void Player::load(int id)
 	update(QRect(0, 0, columnWidth, ctrlY));
 }
 
+void Player::prepareLabel(Label &label, const QFont &font, int x, int w, int baseline,
+			  const QString &text) const
+{
+	label.text.setTextFormat(Qt::PlainText);
+	label.text.setText(text);
+	label.pos = QPointF(x, baseline - QFontMetricsF(font).ascent());
+	label.bounds = QRect(x - 2, int(std::floor(label.pos.y())) - 1, w + 4,
+			     QFontMetrics(font).height() + 2);
+}
+
+void Player::prepareCentered(Label &label, const QFont &font, int left, int span, int baseline,
+			     const QString &text) const
+{
+	int w = QFontMetrics(font).horizontalAdvance(text);
+	prepareLabel(label, font, left + (span - w) / 2, w, baseline, text);
+}
+
+void Player::drawLabel(QPainter &p, const QFont &font, QColor color, const Label &label) const
+{
+	p.setFont(font);
+	p.setPen(color);
+	p.drawStaticText(label.pos, label.text);
+}
+
+void Player::updateTrackLabels()
+{
+	const Track &t = tracks[track];
+	prepareCentered(titleLabel, large, 0, columnWidth, titleY + largeAscent, t.title);
+	prepareCentered(artistLabel, small, 0, columnWidth, titleY + largeLine * 3 / 2 + smallAscent,
+			t.artist);
+	prepareCentered(genreLabel, small, 0, columnWidth,
+			titleY + largeLine * 3 / 2 + 15 + smallAscent, t.genre);
+}
+
+void Player::updateTimeLabel()
+{
+	QString time = trackTime(seconds);
+	int w = QFontMetrics(small).horizontalAdvance(time);
+	prepareLabel(timeLabel, small, 216 - w, w, ctrlY + 77 + smallAscent, time);
+}
+
 void Player::drawText(QPainter &p, const QFont &font, QColor color, int x, int baseline,
 		      const QString &text)
 {
@@ -222,12 +276,25 @@ void Player::drawCentered(QPainter &p, const QFont &font, QColor color, int left
 	drawText(p, font, color, left + (span - w) / 2, baseline, text);
 }
 
-void Player::drawAlbum(QPainter &p, const Album &a) const
+qreal Player::albumScale(const Album &a) const
 {
-	qreal scale = a.scale;
 	// While playing, the cover pulses with the bass (LVGL scale 256 + bass).
 	if (&a == &album && !albumAnimating && playing)
-		scale = (256 + spectrum.bass()) / 256.0;
+		return (256 + spectrum.bass()) / 256.0;
+	return a.scale;
+}
+
+QRect Player::albumBounds(const Album &a) const
+{
+	qreal scale = albumScale(a);
+	QPointF topLeft = albumPivot + QPointF(a.dx, 0) + QPointF(albumPos - albumPivot) * scale;
+	QSizeF size = QSizeF(a.image.size()) * scale;
+	return QRectF(topLeft, size).toAlignedRect().adjusted(-1, -1, 1, 1);
+}
+
+void Player::drawAlbum(QPainter &p, const Album &a) const
+{
+	qreal scale = albumScale(a);
 	p.save();
 	p.setOpacity(a.opacity);
 	p.translate(albumPivot + QPointF(a.dx, 0));
@@ -236,91 +303,123 @@ void Player::drawAlbum(QPainter &p, const Album &a) const
 	p.restore();
 }
 
-void Player::paintEvent(QPaintEvent *)
+void Player::paintEvent(QPaintEvent *event)
 {
+	const QRegion dirty = event->region();
 	QPainter p(this);
 	p.fillRect(rect(), Qt::white);
 
 	// Waves, tiled from the left edge, and the panel's rounded bottom corners.
 	static const QImage waveTop = LV_IMAGE(wave_top, true);
 	static const QImage waveBottom = LV_IMAGE(wave_bottom, true);
-	for (int x = 0; x < panelWidth; x += waveTop.width()) {
-		p.drawImage(x, 0, waveTop);
-		p.drawImage(x, panelHeight - waveBottom.height(), waveBottom);
+	if (dirty.intersects(QRect(0, 0, panelWidth, waveTop.height()))) {
+		for (int x = 0; x < panelWidth; x += waveTop.width())
+			p.drawImage(x, 0, waveTop);
 	}
-	p.drawImage(0, panelHeight - 18, LV_IMAGE(corner_left));
-	p.drawImage(panelWidth - 18, panelHeight - 18, LV_IMAGE(corner_right));
-
-	// Title box: title, artist and genre, centered in the left column.
-	const Track &t = tracks[track];
-	p.setOpacity(contentOpacity);
-	drawCentered(p, large, textDark, 0, columnWidth, titleY + largeAscent, t.title);
-	drawCentered(p, small, textDark, 0, columnWidth, titleY + largeLine * 3 / 2 + smallAscent,
-		     t.artist);
-	drawCentered(p, small, textLight, 0, columnWidth,
-		     titleY + largeLine * 3 / 2 + 15 + smallAscent, t.genre);
-
-	// Icon box: four icons spaced evenly.
-	static const QImage icons[] = {LV_IMAGE(icon_1, true), LV_IMAGE(icon_2, true),
-				       LV_IMAGE(icon_3, true), LV_IMAGE(icon_4, true)};
-	for (int i = 0; i < 4; i++)
-		p.drawImage(27 + i * 51, iconsY, icons[i]);
-
-	// Control box: a 7-column grid of 19, 28, 47, 47, 47, 28 and 18 px.
-	p.drawImage(19, ctrlY + 26, LV_IMAGE(btn_rnd));
-	p.drawImage(192, ctrlY + 26, LV_IMAGE(btn_loop));
-	p.drawImage(prevRect.topLeft(), LV_IMAGE(btn_prev));
-	p.drawImage(playRect.topLeft(), playing ? LV_IMAGE(btn_pause) : LV_IMAGE(btn_play));
-	p.drawImage(nextRect.topLeft(), LV_IMAGE(btn_next));
-
-	// Slider: a 3 px track with a blue-to-violet indicator and a knob image.
-	QRect slider(19, ctrlY + 83, 169, 3);
-	p.setRenderHint(QPainter::Antialiasing);
-	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(0xcc, 0xea, 0xf5));
-	p.drawRoundedRect(slider, 1.5, 1.5);
-	int knobX = slider.left() + slider.width() * qMin(seconds, t.seconds) / t.seconds;
-	// Qt caches a colour table per gradient and painter opacity, so the bar
-	// waits for the intro fade to end (its animation ends on exactly 1).
-	if (knobX > slider.left() && contentOpacity == 1) {
-		QLinearGradient grad(slider.left(), 0, knobX, 0);
-		grad.setColorAt(0, QColor(0x56, 0x9a, 0xf8));
-		grad.setColorAt(1, QColor(0xa6, 0x66, 0xf1));
-		p.setBrush(grad);
-		p.drawRoundedRect(QRect(slider.left(), slider.top(), knobX - slider.left(), 3), 1.5,
-				  1.5);
+	int waveBottomY = panelHeight - waveBottom.height();
+	if (dirty.intersects(QRect(0, waveBottomY, panelWidth, waveBottom.height()))) {
+		for (int x = 0; x < panelWidth; x += waveBottom.width())
+			p.drawImage(x, waveBottomY, waveBottom);
 	}
-	p.setRenderHint(QPainter::Antialiasing, false);
-	static const QImage knob = LV_IMAGE(slider_knob);
-	p.drawImage(knobX - knob.width() / 2 - 1, slider.center().y() - knob.height() / 2, knob);
-	QString time = trackTime(seconds);
-	drawText(p, small, textLight, 216 - QFontMetrics(small).horizontalAdvance(time),
-		 ctrlY + 77 + smallAscent, time);
+	if (dirty.intersects(QRect(0, panelHeight - 18, 18, 18)))
+		p.drawImage(0, panelHeight - 18, LV_IMAGE(corner_left));
+	if (dirty.intersects(QRect(panelWidth - 18, panelHeight - 18, 18, 18)))
+		p.drawImage(panelWidth - 18, panelHeight - 18, LV_IMAGE(corner_right));
+
+	if (contentOpacity > 0) {
+		p.setOpacity(contentOpacity);
+
+		// Title box: title, artist and genre, centered in the left column.
+		if (dirty.intersects(titleLabel.bounds))
+			drawLabel(p, large, textDark, titleLabel);
+		if (dirty.intersects(artistLabel.bounds))
+			drawLabel(p, small, textDark, artistLabel);
+		if (dirty.intersects(genreLabel.bounds))
+			drawLabel(p, small, textLight, genreLabel);
+
+		// Icon box: four icons spaced evenly.
+		static const QImage icons[] = {LV_IMAGE(icon_1, true), LV_IMAGE(icon_2, true),
+					       LV_IMAGE(icon_3, true), LV_IMAGE(icon_4, true)};
+		const QRect iconsRect(27, iconsY, 3 * 51 + icons[0].width(), icons[0].height());
+		if (dirty.intersects(iconsRect)) {
+			for (int i = 0; i < 4; i++)
+				p.drawImage(27 + i * 51, iconsY, icons[i]);
+		}
+
+		// Control box: a 7-column grid of 19, 28, 47, 47, 47, 28 and 18 px.
+		if (dirty.intersects(ctrlRect)) {
+			p.drawImage(19, ctrlY + 26, LV_IMAGE(btn_rnd));
+			p.drawImage(192, ctrlY + 26, LV_IMAGE(btn_loop));
+			p.drawImage(prevRect.topLeft(), LV_IMAGE(btn_prev));
+			p.drawImage(playRect.topLeft(),
+				    playing ? LV_IMAGE(btn_pause) : LV_IMAGE(btn_play));
+			p.drawImage(nextRect.topLeft(), LV_IMAGE(btn_next));
+		}
+
+		// Slider: a 3 px track with a blue-to-violet indicator and a knob image.
+		if (dirty.intersects(timeArea)) {
+			const Track &t = tracks[track];
+			QRect slider(19, ctrlY + 83, 169, 3);
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0xcc, 0xea, 0xf5));
+			p.drawRoundedRect(slider, 1.5, 1.5);
+			int knobX = slider.left() +
+				    slider.width() * qMin(seconds, t.seconds) / t.seconds;
+			// Qt caches a colour table per gradient and painter opacity, so the bar
+			// waits for the intro fade to end (its animation ends on exactly 1).
+			if (knobX > slider.left() && contentOpacity == 1) {
+				QLinearGradient grad(slider.left(), 0, knobX, 0);
+				grad.setColorAt(0, QColor(0x56, 0x9a, 0xf8));
+				grad.setColorAt(1, QColor(0xa6, 0x66, 0xf1));
+				p.setBrush(grad);
+				p.drawRoundedRect(
+					QRect(slider.left(), slider.top(), knobX - slider.left(), 3),
+					1.5, 1.5);
+			}
+			p.setRenderHint(QPainter::Antialiasing, false);
+			static const QImage knob = LV_IMAGE(slider_knob);
+			p.drawImage(knobX - knob.width() / 2 - 1,
+				    slider.center().y() - knob.height() / 2, knob);
+			drawLabel(p, small, textLight, timeLabel);
+		}
+	}
 
 	// The spectrum over the left column's boxes, the covers over the bars.
 	p.setOpacity(1);
-	if (spectrumShown)
+	if (spectrumShown && dirty.intersects(spectrum.bounds(spectrumCenter)))
 		spectrum.paint(p, spectrumCenter);
-	if (hasLeaving)
+	if (hasLeaving && dirty.intersects(albumBounds(leaving)))
 		drawAlbum(p, leaving);
-	drawAlbum(p, album);
+	if (dirty.intersects(albumBounds(album)))
+		drawAlbum(p, album);
 
 	// Handle to the track list.
-	p.setOpacity(contentOpacity);
-	drawCentered(p, small, textLight, 0, panelWidth, handleY + smallAscent, "ALL TRACKS");
-	p.setRenderHint(QPainter::Antialiasing);
-	p.setBrush(textLight);
-	p.drawRoundedRect(QRectF(230, handleY + 23, 20, 2), 1, 1);
+	if (contentOpacity > 0) {
+		p.setOpacity(contentOpacity);
+		if (dirty.intersects(handleLabel.bounds))
+			drawLabel(p, small, textLight, handleLabel);
+		if (dirty.intersects(handlePill)) {
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setPen(textLight);
+			p.setBrush(textLight);
+			p.drawRoundedRect(QRectF(230, handleY + 23, 20, 2), 1, 1);
+			p.setRenderHint(QPainter::Antialiasing, false);
+		}
+	}
 
 	// The intro title: two centered lines 8 px apart, at the spectrum center.
 	if (titleOpacity > 0) {
-		p.setOpacity(titleOpacity);
-		const QColor introText(0x21, 0x21, 0x21);
 		int top = spectrumCenter.y() - (2 * largeLine + 8) / 2;
-		drawCentered(p, large, introText, spectrumCenter.x() - 120, 240, top + largeAscent,
-			     "Qt Demo");
-		drawCentered(p, large, introText, spectrumCenter.x() - 120, 240,
-			     top + largeLine + 8 + largeAscent, "Music player");
+		const QRect introRect(spectrumCenter.x() - 120, top - 4, 240, 2 * largeLine + 16);
+		if (dirty.intersects(introRect)) {
+			p.setOpacity(titleOpacity);
+			const QColor introText(0x21, 0x21, 0x21);
+			drawCentered(p, large, introText, spectrumCenter.x() - 120, 240,
+				     top + largeAscent, "Qt Demo");
+			drawCentered(p, large, introText, spectrumCenter.x() - 120, 240,
+				     top + largeLine + 8 + largeAscent, "Music player");
+		}
 	}
 }
 

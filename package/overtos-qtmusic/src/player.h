@@ -10,6 +10,7 @@
 #include <QFont>
 #include <QImage>
 #include <QPointer>
+#include <QStaticText>
 #include <QTimer>
 #include <QVariantAnimation>
 #include <QWidget>
@@ -36,11 +37,26 @@ private:
 		QImage image;
 		qreal dx = 0, scale = 1, opacity = 1;
 	};
+	// Pre-shaped text with its top-left position and dirty-check bounds.
+	struct Label {
+		QStaticText text;
+		QPointF pos;
+		QRect bounds;
+	};
 
+	void prepareLabel(Label &label, const QFont &font, int x, int w, int baseline,
+			  const QString &text) const;
+	void prepareCentered(Label &label, const QFont &font, int left, int span, int baseline,
+			     const QString &text) const;
+	void drawLabel(QPainter &p, const QFont &font, QColor color, const Label &label) const;
+	void updateTrackLabels();
+	void updateTimeLabel();
 	void drawText(QPainter &p, const QFont &font, QColor color, int x, int baseline,
 		      const QString &text);
 	void drawCentered(QPainter &p, const QFont &font, QColor color, int left, int span,
 			  int baseline, const QString &text);
+	qreal albumScale(const Album &album) const;
+	QRect albumBounds(const Album &album) const;
 	void drawAlbum(QPainter &p, const Album &album) const;
 	void load(int track);
 	void next(bool forward);
@@ -54,6 +70,7 @@ private:
 	void snapTo(int scroll);
 
 	QFont small, large;
+	Label titleLabel, artistLabel, genreLabel, handleLabel, timeLabel;
 	int track = 0;
 	int seconds = 0;
 	bool playing = false;
