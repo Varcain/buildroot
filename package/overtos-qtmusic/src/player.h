@@ -65,7 +65,7 @@ private:
 	void pause();
 	void tick();
 	void animate(qreal *value, qreal from, qreal to, int ms, int delay,
-		     const QEasingCurve &curve, bool ofAlbum = true);
+		     const QEasingCurve &curve, const Album *target = nullptr);
 	void startIntro();
 	void setScroll(int scroll);
 	void snapTo(int scroll);
@@ -76,10 +76,10 @@ private:
 	int seconds = 0;
 	bool playing = false;
 	Spectrum spectrum;
-	int startFrame = 0, pausedFrame = 0;
+	qint64 pausedElapsedMs = 0;
 	QElapsedTimer clock;
-	QTimer frameTimer, secondTimer;
-	QImage activeCover;
+	QTimer frameTimer;
+	QImage activeCover, leavingCover;
 	Album album, leaving;
 	bool hasLeaving = false, albumAnimating = false;
 	// The intro: everything but the waves fades in; the bars bounce in.

@@ -13,6 +13,7 @@
 #include <QRegion>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 // Positions as LVGL lays out the demo's landscape grid on the 480x312 panel:
 // the default theme's 12 px gaps make both columns 234 px wide and leave no
@@ -52,19 +53,9 @@ const lv_image_dsc_t &coverDsc(int track)
 		&img_lv_demo_music_cover_1, &img_lv_demo_music_cover_2, &img_lv_demo_music_cover_3};
 	return *covers[track];
 }
-
-// Cropped zero-copy view into a cover's read-only data (used for leaving covers).
-QImage rawCoverImage(int track)
-{
-	const lv_image_dsc_t &dsc = coverDsc(track);
-	int stride = int(dsc.header.stride);
-	const uchar *data = dsc.data + coverCrop.y() * stride + coverCrop.x() * 4;
-	return QImage(data, coverCrop.width(), coverCrop.height(), stride, QImage::Format_ARGB32);
-}
 } // namespace
 
-Player::Player(const QString &family, QWidget *parent)
-	: QWidget(parent), activeCover(coverCrop.size(), QImage::Format_ARGB32_Premultiplied)
+Player::Player(const QString &family, QWidget *parent) : QWidget(parent)
 {
 	small.setFamily(family);
 	small.setPixelSize(12);
@@ -80,12 +71,6 @@ Player::Player(const QString &family, QWidget *parent)
 	frameTimer.setInterval(refreshMs);
 	connect(&frameTimer, &QTimer::timeout, this, &Player::tick);
 	startIntro();
-	secondTimer.setInterval(1000);
-	connect(&secondTimer, &QTimer::timeout, this, [this] {
-		seconds++;
-		updateTimeLabel();
-		update(timeArea);
-	});
 }
 
 // The demo's lv_demo_music_play(): load a track and play it.
@@ -107,51 +92,64 @@ void Player::next(bool forward)
 void Player::resume()
 {
 	playing = true;
-	startFrame = pausedFrame;
 	clock.start();
 	frameTimer.start();
-	secondTimer.start();
 	update(playRect);
 }
 
 void Player::pause()
 {
+	if (playing)
+		pausedElapsedMs += clock.elapsed();
 	playing = false;
 	spectrum.setFrame(0);
 	frameTimer.stop();
-	secondTimer.stop();
 	update();
 }
 
 // The spectrum animation: one frame every 33 ms, the track's next at the end.
 void Player::tick()
 {
-	int frame = startFrame + int(clock.elapsed() * framesPerSecond / 1000);
+	qint64 elapsedMs = pausedElapsedMs + clock.elapsed();
+	int frame = int(elapsedMs * framesPerSecond / 1000);
 	if (frame >= spectrum.length() - 1) {
 		next(true);
 		return;
 	}
-	pausedFrame = frame;
 	QRect before = spectrum.bounds(spectrumCenter);
 	QRect prevAlbum = albumBounds(album);
 	spectrum.setFrame(frame);
-	update(before | spectrum.bounds(spectrumCenter) | prevAlbum | albumBounds(album));
+	QRect dirty = before | spectrum.bounds(spectrumCenter) | prevAlbum | albumBounds(album);
+	int newSeconds = int(elapsedMs / 1000);
+	if (newSeconds != seconds) {
+		seconds = newSeconds;
+		updateTimeLabel();
+		update(QRegion(dirty) + timeArea);
+		return;
+	}
+	update(dirty);
 }
 
 void Player::animate(qreal *value, qreal from, qreal to, int ms, int delay,
-		     const QEasingCurve &curve, bool ofAlbum)
+		     const QEasingCurve &curve, const Album *target)
 {
 	*value = from;
 	auto *anim = new QVariantAnimation(this);
-	if (ofAlbum)
+	if (target)
 		anim->setObjectName("album");
 	anim->setStartValue(from);
 	anim->setEndValue(to);
 	anim->setDuration(ms);
 	anim->setEasingCurve(curve);
-	connect(anim, &QVariantAnimation::valueChanged, this, [this, value, ofAlbum](const QVariant &v) {
+	connect(anim, &QVariantAnimation::valueChanged, this, [this, value, target](const QVariant &v) {
+		if (!target) {
+			*value = v.toReal();
+			update();
+			return;
+		}
+		QRect prev = albumBounds(*target);
 		*value = v.toReal();
-		ofAlbum ? update(QRect(180, 20, 300, 272)) : update();
+		update(prev | albumBounds(*target));
 	});
 	if (delay)
 		QTimer::singleShot(delay, anim, [anim] { anim->start(QAbstractAnimation::DeleteWhenStopped); });
@@ -174,7 +172,7 @@ void Player::startIntro()
 		spectrumShown = true;
 		update();
 	});
-	animate(&titleOpacity, 1, 0, 500, introMs, QEasingCurve::Linear, false);
+	animate(&titleOpacity, 1, 0, 500, introMs, QEasingCurve::Linear);
 	for (int i = 0; i < Spectrum::barCount; i++) {
 		auto *bar = new QVariantAnimation(this);
 		bar->setStartValue(240);
@@ -188,10 +186,10 @@ void Player::startIntro()
 		QTimer::singleShot(introMs - 200 + int(Spectrum::random(i) % 200), bar,
 				   [bar] { bar->start(QAbstractAnimation::DeleteWhenStopped); });
 	}
-	animate(&contentOpacity, 0, 1, 1000, introMs + 1000, QEasingCurve::Linear, false);
+	animate(&contentOpacity, 0, 1, 1000, introMs + 1000, QEasingCurve::Linear);
 	albumAnimating = true;
-	animate(&album.opacity, 0, 1, 800, introMs + 1000, QEasingCurve::Linear);
-	animate(&album.scale, 1 / 256.0, 1, 1000, introMs + 1000, lvanim::easeOut());
+	animate(&album.opacity, 0, 1, 800, introMs + 1000, QEasingCurve::Linear, &album);
+	animate(&album.scale, 1 / 256.0, 1, 1000, introMs + 1000, lvanim::easeOut(), &album);
 	QTimer::singleShot(introMs + 2000, this, [this] { albumAnimating = false; });
 	QTimer::singleShot(introMs + 3000, this, [this] {
 		spectrum.setIntro(nullptr);
@@ -204,36 +202,46 @@ void Player::startIntro()
 void Player::load(int id)
 {
 	seconds = 0;
+	pausedElapsedMs = 0;
 	updateTimeLabel();
-	pausedFrame = 0;
-	startFrame = 0;
-	clock.restart();
+	clock.start();
 	update(timeArea);
 	if (id == track)
 		return;
-	int prevTrack = track;
 	bool forward = (track + 1) % activeTrackCount == id;
 	track = id;
 	updateTrackLabels();
 	emit trackChanged(track);
 	for (QVariantAnimation *a : findChildren<QVariantAnimation *>("album"))
-		a->deleteLater();
+		delete a;
+	QRect oldCovers = albumBounds(album);
+	if (hasLeaving)
+		oldCovers |= albumBounds(leaving);
+	// Drop the previous leaving.image ref before swapping so activeCover
+	// has refcount 1 in loadActiveCover() and never detaches.
 	leaving = album;
-	leaving.image = rawCoverImage(prevTrack);
+	std::swap(activeCover, leavingCover);
 	hasLeaving = true;
-	animate(&leaving.opacity, leaving.opacity, 0, 500, 0, QEasingCurve::Linear);
-	animate(&leaving.dx, 0, forward ? -panelWidth / 7 : panelWidth / 7, 500, 0, lvanim::easeOut());
-	animate(&leaving.scale, 1, 0.5, 500, 0, QEasingCurve::Linear);
+	animate(&leaving.opacity, leaving.opacity, 0, 500, 0, QEasingCurve::Linear, &leaving);
+	animate(&leaving.dx, 0, forward ? -panelWidth / 7 : panelWidth / 7, 500, 0, lvanim::easeOut(),
+		&leaving);
+	animate(&leaving.scale, 1, 0.5, 500, 0, QEasingCurve::Linear, &leaving);
 	int gen = ++generation;
-	QTimer::singleShot(500, this, [this, gen] { hasLeaving = hasLeaving && gen != generation; });
+	QTimer::singleShot(500, this, [this, gen] {
+		if (hasLeaving && gen == generation) {
+			hasLeaving = false;
+			update(albumBounds(leaving));
+		}
+	});
 
 	album = Album();
 	loadActiveCover(track);
-	update(spectrum.bounds(spectrumCenter));
+	QRect oldSpectrum = spectrum.bounds(spectrumCenter);
 	spectrum.setTrack(track);
+	update(oldSpectrum | spectrum.bounds(spectrumCenter) | oldCovers);
 	albumAnimating = true;
-	animate(&album.scale, 0.25, 1, 500, 100, lvanim::overshoot());
-	animate(&album.opacity, 0, 1, 500, 100, QEasingCurve::Linear);
+	animate(&album.scale, 0.25, 1, 500, 100, lvanim::overshoot(), &album);
+	animate(&album.opacity, 0, 1, 500, 100, QEasingCurve::Linear, &album);
 	QTimer::singleShot(600, this, [this, gen] { albumAnimating = albumAnimating && gen != generation; });
 	update(QRect(0, 0, columnWidth, ctrlY));
 }
@@ -298,6 +306,8 @@ void Player::loadActiveCover(int id)
 {
 	// Drop our shared reference before writing so activeCover never detaches.
 	album.image = QImage();
+	if (activeCover.isNull())
+		activeCover = QImage(coverCrop.size(), QImage::Format_ARGB32_Premultiplied);
 	const lv_image_dsc_t &dsc = coverDsc(id);
 	int stride = int(dsc.header.stride);
 	uchar *dstBits = activeCover.bits();
@@ -332,6 +342,8 @@ QRect Player::albumBounds(const Album &a) const
 
 void Player::drawAlbum(QPainter &p, const Album &a) const
 {
+	if (a.opacity <= 0)
+		return;
 	qreal scale = albumScale(a);
 	if (scale == 1.0 && a.dx == 0 && a.opacity == 1.0) {
 		p.drawImage(albumDrawPos, a.image);
