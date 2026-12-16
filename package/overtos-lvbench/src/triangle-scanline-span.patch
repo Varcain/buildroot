@@ -1,0 +1,293 @@
+--- a/src/draw/sw/lv_draw_sw_triangle.c
++++ b/src/draw/sw/lv_draw_sw_triangle.c
+@@ -27,10 +27,28 @@
+ /**********************
+  *      TYPEDEFS
+  **********************/
++#if LV_DRAW_SW_COMPLEX
++typedef struct {
++    const lv_draw_sw_mask_line_param_t * p;
++    int64_t acc;
++    int32_t flat_run;
++    int32_t orig_y_left;
++    int32_t orig_y_right;
++    bool is_flat;
++} tri_edge_t;
++#endif
+ 
+ /**********************
+  *  STATIC PROTOTYPES
+  **********************/
++#if LV_DRAW_SW_COMPLEX
++static void tri_edge_init(tri_edge_t * e, const lv_draw_sw_mask_line_param_t * p,
++                          const lv_area_t * draw_area);
++static inline bool mask_line_row_clamp(const tri_edge_t * e, int32_t y,
++                                       int32_t * x1, int32_t * x2);
++static void mask_line_flat_guard(const tri_edge_t * e, int32_t y,
++                                 const lv_area_t * draw_area, int32_t * x1, int32_t * x2);
++#endif
+ 
+ /**********************
+  *  STATIC VARIABLES
+@@ -123,7 +141,21 @@
+     masks[1] = &mask_right;
+     masks[2] = &mask_bottom;
+     int32_t area_w = lv_area_get_width(&draw_area);
+-    lv_opa_t * mask_buf = lv_malloc(area_w);
++    lv_opa_t stack_buf[512];
++    lv_opa_t * mask_buf = (area_w <= (int32_t)sizeof(stack_buf)) ? stack_buf : lv_malloc(area_w);
++    LV_ASSERT_MALLOC(mask_buf);
++    if(mask_buf == NULL) {
++        lv_draw_sw_mask_free_param(&mask_bottom);
++        lv_draw_sw_mask_free_param(&mask_left);
++        lv_draw_sw_mask_free_param(&mask_right);
++        return;
++    }
++
++    tri_edge_t edges[3];
++    tri_edge_init(&edges[0], &mask_left, &draw_area);
++    tri_edge_init(&edges[1], &mask_right, &draw_area);
++    tri_edge_init(&edges[2], &mask_bottom, &draw_area);
++    bool has_flat = edges[0].is_flat || edges[1].is_flat || edges[2].is_flat;
+ 
+     lv_area_t blend_area = draw_area;
+     blend_area.y2 = blend_area.y1;
+@@ -141,20 +173,54 @@
+ 
+     lv_draw_sw_grad_calc_t * grad = lv_draw_sw_grad_get(&dsc->grad, lv_area_get_width(&tri_area),
+                                                         lv_area_get_height(&tri_area));
+-    lv_opa_t * grad_opa_map = NULL;
+     if(grad && grad_dir == LV_GRAD_DIR_HOR) {
+         blend_dsc.src_area = &blend_area;
+-        blend_dsc.src_buf = grad->color_map + draw_area.x1 - tri_area.x1;
+-        grad_opa_map = grad->opa_map + draw_area.x1 - tri_area.x1;
+         blend_dsc.src_color_format = LV_COLOR_FORMAT_RGB888;
+     }
+ 
+     int32_t y;
+-    for(y = draw_area.y1; y <= draw_area.y2; y++) {
++    for(y = draw_area.y1; y <= draw_area.y2;
++        y++, edges[0].acc += edges[0].p->xy_steep,
++        edges[1].acc += edges[1].p->xy_steep,
++        edges[2].acc += edges[2].p->xy_steep) {
++        int32_t row_x1 = draw_area.x1;
++        int32_t row_x2 = draw_area.x2;
++        if(!mask_line_row_clamp(&edges[0], y, &row_x1, &row_x2)) continue;
++        if(!mask_line_row_clamp(&edges[1], y, &row_x1, &row_x2)) continue;
++        if(!mask_line_row_clamp(&edges[2], y, &row_x1, &row_x2)) continue;
++
++        if(has_flat) {
++            if(edges[0].is_flat) mask_line_flat_guard(&edges[0], y, &draw_area, &row_x1, &row_x2);
++            if(edges[1].is_flat) mask_line_flat_guard(&edges[1], y, &draw_area, &row_x1, &row_x2);
++            if(edges[2].is_flat) mask_line_flat_guard(&edges[2], y, &draw_area, &row_x1, &row_x2);
++        }
++
++        int32_t row_w = row_x2 - row_x1 + 1;
++        lv_memset(mask_buf, 0xff, row_w);
++        blend_dsc.mask_res = lv_draw_sw_mask_apply(masks, mask_buf, row_x1, y, row_w);
++        if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_TRANSP) {
++            continue;
++        }
++
++        lv_opa_t * active_mask = mask_buf;
++        if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_CHANGED) {
++            int32_t lead = 0;
++            while(lead < row_w && mask_buf[lead] == 0) lead++;
++            if(lead == row_w) continue;
++            int32_t tail = row_w - 1;
++            while(tail > lead && mask_buf[tail] == 0) tail--;
++            row_x1 += lead;
++            row_x2 = row_x1 + (tail - lead);
++            row_w = tail - lead + 1;
++            active_mask = mask_buf + lead;
++        }
++
++        blend_area.x1 = row_x1;
++        blend_area.x2 = row_x2;
+         blend_area.y1 = y;
+         blend_area.y2 = y;
+-        lv_memset(mask_buf, 0xff, area_w);
+-        blend_dsc.mask_res = lv_draw_sw_mask_apply(masks, mask_buf, draw_area.x1, y, area_w);
++        blend_dsc.mask_buf = active_mask;
++
+         if(grad_dir == LV_GRAD_DIR_VER) {
+             LV_ASSERT_NULL(grad);
+             blend_dsc.color = grad->color_map[y - tri_area.y1];
+@@ -162,27 +228,30 @@
+             if(dsc->opa < LV_OPA_MAX) blend_dsc.opa = LV_OPA_MIX2(blend_dsc.opa, dsc->opa);
+         }
+         else if(grad_dir == LV_GRAD_DIR_HOR) {
+-            if(grad_opa_map) {
+-                int32_t i;
+-                if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_CHANGED) {
+-                    blend_dsc.mask_buf = mask_buf;
+-                    for(i = 0; i < area_w; i++) {
+-                        if(grad_opa_map[i] < LV_OPA_MAX) mask_buf[i] = LV_OPA_MIX2(mask_buf[i], grad_opa_map[i]);
++            if(grad) {
++                int32_t x_ofs = row_x1 - tri_area.x1;
++                blend_dsc.src_buf = grad->color_map + x_ofs;
++                lv_opa_t * row_grad_opa = grad->opa_map ? (grad->opa_map + x_ofs) : NULL;
++                if(row_grad_opa) {
++                    int32_t i;
++                    if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_CHANGED) {
++                        for(i = 0; i < row_w; i++) {
++                            if(row_grad_opa[i] < LV_OPA_MAX) active_mask[i] = LV_OPA_MIX2(active_mask[i], row_grad_opa[i]);
++                        }
++                    }
++                    else if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_FULL_COVER) {
++                        blend_dsc.mask_buf = row_grad_opa;
++                        blend_dsc.mask_res = LV_DRAW_SW_MASK_RES_CHANGED;
+                     }
+-                }
+-                else if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_FULL_COVER) {
+-                    blend_dsc.mask_buf = grad_opa_map;
+-                    blend_dsc.mask_res = LV_DRAW_SW_MASK_RES_CHANGED;
+-                }
+-                else if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_TRANSP) {
+-                    continue;
+                 }
+             }
+         }
+         lv_draw_sw_blend(t, &blend_dsc);
+     }
+ 
+-    lv_free(mask_buf);
++    if(mask_buf != stack_buf) {
++        lv_free(mask_buf);
++    }
+     lv_draw_sw_mask_free_param(&mask_bottom);
+     lv_draw_sw_mask_free_param(&mask_left);
+     lv_draw_sw_mask_free_param(&mask_right);
+@@ -202,4 +271,132 @@
+  *   STATIC FUNCTIONS
+  **********************/
+ 
++#if LV_DRAW_SW_COMPLEX
++
++/* Invariant: the narrowed span [row_x1, row_x2] must reproduce each line mask's
++ * draw_area outcome on every pixel. For flat edges, line_mask_flat's yx_steep
++ * early exits on draw_area are mirrored first; footprint clamping applies only
++ * when stock takes the slow path, and mask_line_flat_guard prevents narrowing
++ * from triggering a flat early exit that draw_area did not take. */
++static void tri_edge_init(tri_edge_t * e, const lv_draw_sw_mask_line_param_t * p,
++                          const lv_area_t * draw_area)
++{
++    e->p = p;
++    e->is_flat = (p->flat != 0 && p->yx_steep != 0);
++    int32_t y_ref = draw_area->y1 - p->origo.y;
++    if(e->is_flat && p->yx_steep < 0) y_ref++;
++    e->acc = (int64_t)y_ref * p->xy_steep;
++    e->flat_run = (e->is_flat && !p->inv && p->spx > 0) ? ((255 / p->spx) + 2) : 0;
++    if(e->is_flat) {
++        e->orig_y_left = (int32_t)(((int64_t)p->yx_steep * (draw_area->x1 - p->origo.x)) >> 10);
++        e->orig_y_right = (int32_t)(((int64_t)p->yx_steep * (draw_area->x2 + 1 - p->origo.x)) >> 10);
++    }
++    else {
++        e->orig_y_left = 0;
++        e->orig_y_right = 0;
++    }
++}
++
++static inline bool mask_line_row_clamp(const tri_edge_t * e, int32_t y,
++                                       int32_t * x1, int32_t * x2)
++{
++    const lv_draw_sw_mask_line_param_t * p = e->p;
++
++    if(p->steep == 0) {
++        if(p->flat) {
++            int32_t rel_y = y - p->origo.y;
++            if(p->cfg.side == LV_DRAW_SW_MASK_LINE_SIDE_LEFT ||
++               p->cfg.side == LV_DRAW_SW_MASK_LINE_SIDE_RIGHT) return true;
++            if(p->cfg.side == LV_DRAW_SW_MASK_LINE_SIDE_TOP && rel_y < 0) return true;
++            if(p->cfg.side == LV_DRAW_SW_MASK_LINE_SIDE_BOTTOM && rel_y > 0) return true;
++            return false;
++        }
++        if(p->cfg.side == LV_DRAW_SW_MASK_LINE_SIDE_LEFT) {
++            int32_t lim = p->origo.x - 1;
++            if(*x2 > lim) *x2 = lim;
++        }
++        else if(p->cfg.side == LV_DRAW_SW_MASK_LINE_SIDE_RIGHT) {
++            int32_t lim = p->origo.x;
++            if(*x1 < lim) *x1 = lim;
++        }
++        return *x1 <= *x2;
++    }
++
++    if(e->is_flat) {
++        int32_t rel_y = y - p->origo.y;
++        bool ex1 = (p->yx_steep > 0) ? (e->orig_y_left > rel_y) : (e->orig_y_left < rel_y);
++        bool ex2 = (p->yx_steep > 0) ? (e->orig_y_right < rel_y) : (e->orig_y_right > rel_y);
++        if(ex1) return p->inv ? (*x1 <= *x2) : false;
++        if(ex2) return p->inv ? false : (*x1 <= *x2);
++    }
++
++    int32_t x_edge = (int32_t)(e->acc >> 10);
++    if(p->inv) {
++        int32_t lim = p->origo.x + x_edge - 1;
++        if(*x1 < lim) *x1 = lim;
++    }
++    else if(!p->flat) {
++        int32_t lim = p->origo.x + x_edge + 1;
++        if(*x2 > lim) *x2 = lim;
++    }
++    else if(e->flat_run > 0) {
++        int32_t lim = p->origo.x + x_edge + e->flat_run;
++        if(*x2 > lim) *x2 = lim;
++    }
++    return *x1 <= *x2;
++}
++
++static void mask_line_flat_guard(const tri_edge_t * e, int32_t y,
++                                 const lv_area_t * draw_area, int32_t * x1, int32_t * x2)
++{
++    const lv_draw_sw_mask_line_param_t * p = e->p;
++    int32_t rel_y = y - p->origo.y;
++    int32_t abs_x = *x1 - p->origo.x;
++    int32_t abs_end = *x2 + 1 - p->origo.x;
++
++    /* |yx_steep| <= 1024 on flat edges, so |v| < 1048575 keeps v*yx_steep and
++     * (rel_y + 1)*1024 strictly within 32-bit signed range. */
++    if(rel_y <= -1048575 || rel_y >= 1048575 ||
++       abs_x <= -1048575 || abs_x >= 1048575 ||
++       abs_end <= -1048575 || abs_end >= 1048575) {
++        *x1 = draw_area->x1;
++        *x2 = draw_area->x2;
++        return;
++    }
++
++    int32_t y_left = (p->yx_steep * abs_x) >> 10;
++    int32_t y_right = (p->yx_steep * abs_end) >> 10;
++
++    if(p->yx_steep > 0) {
++        if(y_left > rel_y && e->orig_y_left <= rel_y) {
++            int32_t safe = ((rel_y + 1) * 1024 - 1) / p->yx_steep;
++            while(((p->yx_steep * safe) >> 10) > rel_y && p->origo.x + safe > draw_area->x1) safe--;
++            if(p->origo.x + safe < *x1) *x1 = p->origo.x + safe;
++            if(*x1 < draw_area->x1) *x1 = draw_area->x1;
++        }
++        if(y_right < rel_y && e->orig_y_right >= rel_y) {
++            int32_t safe = (rel_y * 1024) / p->yx_steep;
++            while(((p->yx_steep * (safe + 1)) >> 10) < rel_y && p->origo.x + safe < draw_area->x2) safe++;
++            if(p->origo.x + safe > *x2) *x2 = p->origo.x + safe;
++            if(*x2 > draw_area->x2) *x2 = draw_area->x2;
++        }
++    }
++    else {
++        if(y_left < rel_y && e->orig_y_left >= rel_y) {
++            int32_t safe = (rel_y * 1024) / p->yx_steep;
++            while(((p->yx_steep * safe) >> 10) < rel_y && p->origo.x + safe > draw_area->x1) safe--;
++            if(p->origo.x + safe < *x1) *x1 = p->origo.x + safe;
++            if(*x1 < draw_area->x1) *x1 = draw_area->x1;
++        }
++        if(y_right > rel_y && e->orig_y_right <= rel_y) {
++            int32_t safe = ((rel_y + 1) * 1024 - 1) / p->yx_steep;
++            while(((p->yx_steep * (safe + 1)) >> 10) > rel_y && p->origo.x + safe < draw_area->x2) safe++;
++            if(p->origo.x + safe > *x2) *x2 = p->origo.x + safe;
++            if(*x2 > draw_area->x2) *x2 = draw_area->x2;
++        }
++    }
++}
++
++#endif /*LV_DRAW_SW_COMPLEX*/
++
+ #endif /*LV_USE_DRAW_SW*/
