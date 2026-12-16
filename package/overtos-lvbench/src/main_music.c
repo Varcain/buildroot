@@ -45,7 +45,8 @@ int main(int argc, char **argv)
 		uint32_t idle = lv_timer_handler();
 		if (idle == LV_NO_TIMER_READY || idle > 30)
 			idle = 30;
-		usleep(idle * 1000);
+		if (idle > 0)
+			usleep(idle * 1000);
 	}
 	return 0;
 }
