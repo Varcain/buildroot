@@ -1,0 +1,97 @@
+--- a/src/draw/sw/lv_draw_sw_transform.c
++++ b/src/draw/sw/lv_draw_sw_transform.c
+@@ -436,6 +436,94 @@
+     int32_t ys_ups_start = ys_ups;
+     lv_color32_t * dest_c32 = (lv_color32_t *) dest_buf;
+ 
++    /* Fast path for axis-aligned nearest-neighbor scaling: ys_int and row-edge
++     * status are constant across the scanline, and the interior span needs no
++     * bounds checks, multiplies, or alpha blending. Edge rows, negative steps,
++     * tiny/huge widths, and extreme steps fall through to the stock loop. */
++    if(!aa && ys_step == 0) {
++        if(x_end <= 0) return;
++
++        int32_t ys_int = ys_ups_start >> 8;
++        if(ys_int < 0 || ys_int >= src_h) {
++            lv_memzero(dest_buf, (size_t)x_end * sizeof(lv_color32_t));
++            return;
++        }
++
++        int32_t ys_fract = ys_ups_start & 0xFF;
++        bool edge_y = (ys_int == 0 && ys_fract < 0x80) ||
++                      (ys_int == src_h - 1 && ys_fract >= 0x80);
++
++        /* src_w <= 32767 keeps 16.16 fixed-point pos_16 below 2^31. */
++        if(!edge_y && xs_step >= 0 && src_w >= 3 && src_w <= 32767 &&
++           (int64_t)xs_step * x_end <= INT32_MAX) {
++            int32_t oob_limit = src_w << 8;
++            if(xs_ups_start >= oob_limit) {
++                lv_memzero(dest_buf, (size_t)x_end * sizeof(lv_color32_t));
++                return;
++            }
++
++            const lv_color32_t * src_row = (const lv_color32_t *)(src + ys_int * src_stride);
++            int32_t hi_limit = (src_w - 1) << 8;
++            int32_t x = 0;
++            int32_t x_acc = 0;
++
++            /* Leading out-of-bounds and left-edge pixels (xs_ups < 256). */
++            for(; x < x_end; x++, x_acc += xs_step) {
++                int32_t cur_xs = xs_ups_start + (x_acc >> 8);
++                if(cur_xs >= 256) break;
++                if(cur_xs < 0) {
++                    dest_c32[x] = (lv_color32_t){0, 0, 0, 0};
++                }
++                else {
++                    lv_color32_t c = src_row[0];
++                    if(cur_xs < 0x80) {
++                        c.alpha = (c.alpha * cur_xs) >> 7;
++                    }
++                    dest_c32[x] = c;
++                }
++            }
++
++            if(x >= x_end) return;
++
++            /* Interior span (1 <= xs_int <= src_w - 2). */
++            if(xs_ups_start + (x_acc >> 8) < hi_limit) {
++                if(xs_step == 0) {
++                    lv_color32_t px = src_row[xs_ups_start >> 8];
++                    for(; x < x_end; x++) {
++                        dest_c32[x] = px;
++                    }
++                    return;
++                }
++                int64_t diff = (int64_t)hi_limit - (int64_t)xs_ups_start;
++                int64_t last_k = ((diff << 8) - 1) / xs_step;
++                int32_t x_mid_end = (last_k + 1 < x_end) ? (int32_t)(last_k + 1) : x_end;
++                uint32_t pos_16 = ((uint32_t)xs_ups_start << 8) + (uint32_t)x_acc;
++                for(; x < x_mid_end; x++) {
++                    dest_c32[x] = src_row[pos_16 >> 16];
++                    pos_16 += (uint32_t)xs_step;
++                }
++                if(x >= x_end) return;
++                x_acc = xs_step * x;
++            }
++
++            /* Trailing right-edge and out-of-bounds pixels (xs_ups >= hi_limit). */
++            for(; x < x_end; x++, x_acc += xs_step) {
++                int32_t cur_xs = xs_ups_start + (x_acc >> 8);
++                if(cur_xs >= oob_limit) {
++                    lv_memzero(&dest_c32[x], (size_t)(x_end - x) * sizeof(lv_color32_t));
++                    break;
++                }
++                lv_color32_t c = src_row[src_w - 1];
++                int32_t xs_fract = cur_xs & 0xFF;
++                if(xs_fract >= 0x80) {
++                    c.alpha = (c.alpha * (0xFF - xs_fract)) >> 7;
++                }
++                dest_c32[x] = c;
++            }
++            return;
++        }
++    }
++
+     int32_t x;
+     for(x = 0; x < x_end; x++) {
+         xs_ups = xs_ups_start + ((xs_step * x) >> 8);
