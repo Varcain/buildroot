@@ -47,9 +47,6 @@ define OVERTOS_LVBENCH_BUILD_CMDS
 	# before-patch pattern so rebuilds never double-apply.
 	cp $(OVERTOS_LVBENCH_SITE)/src/draw/sw/lv_draw_sw_transform.c $(@D)/src/draw/sw/
 	patch -d $(@D) -p1 < $(OVERTOS_LVBENCH_PKGDIR)/src/transform-argb8888-fast-scale.patch
-	# Narrow triangle scanlines to each row's active X span and trim zero-mask edges.
-	cp $(OVERTOS_LVBENCH_SITE)/src/draw/sw/lv_draw_sw_triangle.c $(@D)/src/draw/sw/
-	patch -d $(@D) -p1 < $(OVERTOS_LVBENCH_PKGDIR)/src/triangle-scanline-span.patch
 	$(MAKE) -C $(@D) -f Makefile.lvbench $(TARGET_CONFIGURE_OPTS) LVGL_DIR=$(@D) \
 		LXP_UAPI_DIR=$(OVERTOS_LVBENCH_LXP_UAPI)
 endef
