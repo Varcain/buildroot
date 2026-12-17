@@ -1,19 +1,22 @@
 --- a/demos/music/lv_demo_music_main.c
 +++ b/demos/music/lv_demo_music_main.c
-@@ -36,6 +36,12 @@
+@@ -36,6 +36,15 @@
  #define DEG_STEP            (180/BAR_CNT)
  #define BAND_CNT            4
  #define BAR_PER_BAND_CNT    (BAR_CNT / BAND_CNT)
 +/* Largest playback bar radius in the v9.5 spectrum assets (spectrum_2, frame
-+ * 362): BAR_REST_RADIUS plus the band contributions. Other LVGL releases may
-+ * ship different assets, so they keep the stock extra draw size. */
++ * 362): BAR_REST_RADIUS plus the band contributions. The v9.5 non-large cover
++ * images are fully opaque inside r = 69 px around the centre, leaving a 4 px
++ * margin for SPECTRUM_COVER_OPAQUE_R. Other LVGL releases may ship different
++ * assets, so they keep the stock draw bounds. */
 +#if LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR == 5 && !LV_DEMO_MUSIC_LARGE
-+    #define SPECTRUM_PLAY_R_MAX 136
++    #define SPECTRUM_PLAY_R_MAX     136
++    #define SPECTRUM_COVER_OPAQUE_R 65
 +#endif
  
  /**********************
   *      TYPEDEFS
-@@ -100,6 +106,16 @@
+@@ -100,6 +109,16 @@
  static uint32_t music_width = 0;
  static uint32_t music_height = 0;
  static uint32_t bar_color3_stop = 0;
@@ -30,7 +33,7 @@
  
  /**********************
   *      MACROS
-@@ -131,6 +147,10 @@
+@@ -131,6 +150,10 @@
      music_width = lv_obj_get_content_width(parent);
      music_height = lv_obj_get_content_height(parent);
      bar_color3_stop = (LV_MAX(music_width, music_height) / 3);
@@ -41,7 +44,7 @@
  
      font_small = LV_FONT_DEFAULT;
      font_large = LV_FONT_DEFAULT;
-@@ -381,6 +401,9 @@
+@@ -381,6 +404,9 @@
      playing = false;
      spectrum_i_pause = spectrum_i;
      spectrum_i = 0;
@@ -51,7 +54,7 @@
      lv_anim_delete(spectrum_obj, spectrum_anim_cb);
      lv_obj_invalidate(spectrum_obj);
      lv_image_set_scale(album_image_obj, LV_SCALE_NONE);
-@@ -682,6 +705,9 @@
+@@ -682,6 +708,9 @@
  static void track_load(uint32_t id)
  {
      spectrum_i = 0;
@@ -61,7 +64,7 @@
      time_act = 0;
      spectrum_i_pause = 0;
      lv_slider_set_value(slider_obj, 0, LV_ANIM_OFF);
-@@ -785,11 +811,115 @@
+@@ -785,11 +814,161 @@
      }
  }
  
@@ -157,6 +160,52 @@
 +}
 +#endif
 +
++#ifdef SPECTRUM_COVER_OPAQUE_R
++static bool spectrum_cover_occludes_center(lv_obj_t * obj, const lv_area_t * obj_coords, lv_point_t center)
++{
++    if(start_anim || album_image_obj == NULL) return false;
++    if(lv_obj_get_parent(album_image_obj) != obj || lv_obj_get_child_count(obj) != 1) return false;
++    if(lv_obj_has_flag(album_image_obj, LV_OBJ_FLAG_HIDDEN)) return false;
++    if(lv_obj_get_layer_type(album_image_obj) != LV_LAYER_TYPE_NONE) return false;
++    if(lv_obj_get_style_image_opa(album_image_obj, LV_PART_MAIN) < LV_OPA_MAX) return false;
++    if(lv_obj_get_style_opa_recursive(album_image_obj, LV_PART_MAIN) < LV_OPA_MAX) return false;
++    if(lv_obj_get_style_radius(album_image_obj, LV_PART_MAIN) != 0) return false;
++    if(lv_image_get_blend_mode(album_image_obj) != LV_BLEND_MODE_NORMAL) return false;
++    if(lv_image_get_bitmap_map_src(album_image_obj) != NULL) return false;
++    if(lv_obj_get_style_image_colorkey(album_image_obj, LV_PART_MAIN) != NULL) return false;
++    if(lv_image_get_scale_x(album_image_obj) < LV_SCALE_NONE ||
++       lv_image_get_scale_y(album_image_obj) < LV_SCALE_NONE) return false;
++    if(lv_image_get_rotation(album_image_obj) != 0) return false;
++    if(lv_image_get_offset_x(album_image_obj) != 0 ||
++       lv_image_get_offset_y(album_image_obj) != 0) return false;
++    if(lv_image_get_inner_align(album_image_obj) != LV_IMAGE_ALIGN_CENTER) return false;
++    if(obj_coords->x1 > center.x - SPECTRUM_COVER_OPAQUE_R ||
++       obj_coords->x2 < center.x + SPECTRUM_COVER_OPAQUE_R ||
++       obj_coords->y1 > center.y - SPECTRUM_COVER_OPAQUE_R ||
++       obj_coords->y2 < center.y + SPECTRUM_COVER_OPAQUE_R) return false;
++
++    lv_area_t cover_coords;
++    lv_obj_get_coords(album_image_obj, &cover_coords);
++    if(cover_coords.x1 > center.x - SPECTRUM_COVER_OPAQUE_R ||
++       cover_coords.x2 < center.x + SPECTRUM_COVER_OPAQUE_R ||
++       cover_coords.y1 > center.y - SPECTRUM_COVER_OPAQUE_R ||
++       cover_coords.y2 < center.y + SPECTRUM_COVER_OPAQUE_R) return false;
++
++    int32_t cover_w = lv_area_get_width(&cover_coords);
++    int32_t cover_h = lv_area_get_height(&cover_coords);
++    if(cover_w != lv_image_get_src_width(album_image_obj) ||
++       cover_h != lv_image_get_src_height(album_image_obj)) return false;
++
++    lv_point_t pivot;
++    lv_image_get_pivot(album_image_obj, &pivot);
++    if(pivot.x != cover_w / 2 || pivot.y != cover_h / 2) return false;
++
++    int32_t cover_cx = cover_coords.x1 + cover_w / 2;
++    int32_t cover_cy = cover_coords.y1 + cover_h / 2;
++    return LV_ABS(cover_cx - center.x) <= 1 && LV_ABS(cover_cy - center.y) <= 1;
++}
++#endif
++
  static void spectrum_draw_event_cb(lv_event_t * e)
  {
      lv_event_code_t code = lv_event_get_code(e);
@@ -177,7 +226,7 @@
  #if LV_DEMO_MUSIC_LANDSCAPE
          lv_event_set_ext_draw_size(e, music_width);
  #else
-@@ -816,58 +946,21 @@
+@@ -816,58 +995,26 @@
          lv_draw_triangle_dsc_init(&draw_dsc);
          draw_dsc.opa = LV_OPA_COVER;
  
@@ -186,8 +235,10 @@
 -
 -        for(i = 0; i < BAR_CNT; i++) {
 -            r[i] = BAR_REST_RADIUS;
--        }
--
++        if(!start_anim) {
++            spectrum_update_radii();
+         }
+ 
 -        uint32_t s;
 -        for(s = 0; s < 4; s++) {
 -            uint32_t f;
@@ -216,9 +267,11 @@
 -                if(t >= BAR_CNT) t = t - BAR_CNT;
 -                r[t] += (ampl_main * ampl_mod) >> 9;
 -            }
-+        if(!start_anim) {
-+            spectrum_update_radii();
-         }
+-        }
++#ifdef SPECTRUM_COVER_OPAQUE_R
++        bool clip_inner = spectrum_cover_occludes_center(obj, &obj_coords, center);
++        lv_area_t orig_clip = layer->_clip_area;
++#endif
  
 -        const int32_t amax = 20;
 -        int32_t animv = spectrum_i - 0;
@@ -240,7 +293,85 @@
              }
  
              if(v < BAR_COLOR1_STOP) draw_dsc.color = BAR_COLOR1;
-@@ -916,7 +1009,6 @@
+@@ -877,27 +1024,63 @@
+             else draw_dsc.color = lv_color_mix(BAR_COLOR2, BAR_COLOR1,
+                                                    ((v - BAR_COLOR1_STOP) * 255) / (BAR_COLOR2_STOP - BAR_COLOR1_STOP));
+ 
+-            uint32_t di = deg + deg_space;
++            uint32_t d1 = deg + deg_space;
++            uint32_t d2 = d1 + DEG_STEP - deg_space * 2;
+ 
+-            int32_t x1_out = get_cos(di, v);
++            int32_t x1_out = get_cos(d1, v);
++            int32_t y1_out = get_sin(d1, v);
+             draw_dsc.p[0].x = center.x + x1_out;
+-            draw_dsc.p[0].y = center.y + get_sin(di, v);
+-
+-            di += DEG_STEP - deg_space * 2;
++            draw_dsc.p[0].y = center.y + y1_out;
+ 
+-            int32_t x2_out = get_cos(di, v);
++            int32_t x2_out = get_cos(d2, v);
++            int32_t y2_out = get_sin(d2, v);
+             draw_dsc.p[1].x = center.x + x2_out;
+-            draw_dsc.p[1].y = center.y + get_sin(di, v);
++            draw_dsc.p[1].y = center.y + y2_out;
+ 
+-            int32_t x2_in = get_cos(di, 0);
++            int32_t x2_in = get_cos(d2, 0);
+             draw_dsc.p[2].x = center.x + x2_in;
+-            draw_dsc.p[2].y = center.y + get_sin(di, 0);
+-            lv_draw_triangle(layer, &draw_dsc);
++            draw_dsc.p[2].y = center.y + get_sin(d2, 0);
+ 
+-            draw_dsc.p[0].x = center.x - x1_out;
+-            draw_dsc.p[1].x = center.x - x2_out;
+-            draw_dsc.p[2].x = center.x - x2_in;
+-            lv_draw_triangle(layer, &draw_dsc);
++#ifdef SPECTRUM_COVER_OPAQUE_R
++            if(clip_inner && v > SPECTRUM_COVER_OPAQUE_R) {
++                int32_t in_x1 = get_cos(d1, SPECTRUM_COVER_OPAQUE_R);
++                int32_t in_y1 = get_sin(d1, SPECTRUM_COVER_OPAQUE_R);
++                int32_t in_x2 = get_cos(d2, SPECTRUM_COVER_OPAQUE_R);
++                int32_t in_y2 = get_sin(d2, SPECTRUM_COVER_OPAQUE_R);
++                int32_t min_x = LV_MIN4(x1_out, x2_out, in_x1, in_x2) - 1;
++                int32_t max_x = LV_MAX4(x1_out, x2_out, in_x1, in_x2) + 1;
++                int32_t min_y = LV_MIN4(y1_out, y2_out, in_y1, in_y2) - 1;
++                int32_t max_y = LV_MAX4(y1_out, y2_out, in_y1, in_y2) + 1;
++
++                lv_area_t bar_box;
++                bar_box.x1 = center.x + min_x;
++                bar_box.y1 = center.y + min_y;
++                bar_box.x2 = center.x + max_x;
++                bar_box.y2 = center.y + max_y;
++                if(lv_area_intersect(&layer->_clip_area, &orig_clip, &bar_box)) {
++                    lv_draw_triangle(layer, &draw_dsc);
++                }
++
++                draw_dsc.p[0].x = center.x - x1_out;
++                draw_dsc.p[1].x = center.x - x2_out;
++                draw_dsc.p[2].x = center.x - x2_in;
++                bar_box.x1 = center.x - max_x;
++                bar_box.x2 = center.x - min_x;
++                if(lv_area_intersect(&layer->_clip_area, &orig_clip, &bar_box)) {
++                    lv_draw_triangle(layer, &draw_dsc);
++                }
++                layer->_clip_area = orig_clip;
++            }
++            else
++#endif
++            {
++                lv_draw_triangle(layer, &draw_dsc);
++
++                draw_dsc.p[0].x = center.x - x1_out;
++                draw_dsc.p[1].x = center.x - x2_out;
++                draw_dsc.p[2].x = center.x - x2_in;
++                lv_draw_triangle(layer, &draw_dsc);
++            }
+         }
+     }
+     else if(code == LV_EVENT_DELETE) {
+@@ -916,7 +1099,6 @@
      }
  
      spectrum_i = v;
@@ -248,7 +379,7 @@
  
      static uint32_t bass_cnt = 0;
      static int32_t last_bass = -1000;
-@@ -933,6 +1025,19 @@
+@@ -933,6 +1115,19 @@
      }
      if(spectrum[spectrum_i][0] < 4) bar_rot += dir;
  
@@ -268,7 +399,7 @@
      lv_image_set_scale(album_image_obj, LV_SCALE_NONE + spectrum[spectrum_i][0]);
  }
  
-@@ -1030,6 +1135,9 @@
+@@ -1030,6 +1225,9 @@
  {
      LV_UNUSED(t);
      start_anim = false;
