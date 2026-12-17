@@ -13,7 +13,152 @@
  
  /**********************
   *      TYPEDEFS
-@@ -790,6 +796,18 @@
+@@ -100,6 +106,16 @@
+ static uint32_t music_width = 0;
+ static uint32_t music_height = 0;
+ static uint32_t bar_color3_stop = 0;
++static uint32_t bar_radii[BAR_CNT];
++#if !LV_DEMO_MUSIC_LARGE
++static uint32_t bar_max_r = 0;
++static uint32_t bar_prev_max_r = 0;
++#endif
++static const uint16_t (* bar_cache_spectrum)[4] = NULL;
++static uint32_t bar_cache_i = 0;
++static uint32_t bar_cache_ofs = 0;
++static uint32_t bar_cache_rot = 0;
++static bool bar_cache_valid = false;
+ 
+ /**********************
+  *      MACROS
+@@ -131,6 +147,10 @@
+     music_width = lv_obj_get_content_width(parent);
+     music_height = lv_obj_get_content_height(parent);
+     bar_color3_stop = (LV_MAX(music_width, music_height) / 3);
++#if !LV_DEMO_MUSIC_LARGE
++    bar_prev_max_r = 0;
++#endif
++    bar_cache_valid = false;
+ 
+     font_small = LV_FONT_DEFAULT;
+     font_large = LV_FONT_DEFAULT;
+@@ -381,6 +401,9 @@
+     playing = false;
+     spectrum_i_pause = spectrum_i;
+     spectrum_i = 0;
++#if !LV_DEMO_MUSIC_LARGE
++    bar_prev_max_r = 0;
++#endif
+     lv_anim_delete(spectrum_obj, spectrum_anim_cb);
+     lv_obj_invalidate(spectrum_obj);
+     lv_image_set_scale(album_image_obj, LV_SCALE_NONE);
+@@ -682,6 +705,9 @@
+ static void track_load(uint32_t id)
+ {
+     spectrum_i = 0;
++#if !LV_DEMO_MUSIC_LARGE
++    bar_prev_max_r = 0;
++#endif
+     time_act = 0;
+     spectrum_i_pause = 0;
+     lv_slider_set_value(slider_obj, 0, LV_ANIM_OFF);
+@@ -785,11 +811,115 @@
+     }
+ }
+ 
++static void spectrum_update_radii(void)
++{
++    if(!spectrum) return;
++    if(bar_cache_valid && bar_cache_spectrum == spectrum &&
++       bar_cache_i == spectrum_i && bar_cache_ofs == bar_ofs &&
++       bar_cache_rot == bar_rot) {
++        return;
++    }
++
++    uint16_t r[BAR_CNT];
++    uint32_t i;
++    for(i = 0; i < BAR_CNT; i++) {
++        r[i] = BAR_REST_RADIUS;
++    }
++
++    uint32_t s;
++    for(s = 0; s < 4; s++) {
++        uint32_t f;
++        uint32_t band_w = 0;    /*Real number of bars in this band.*/
++        switch(s) {
++            case 0:
++                band_w = 20;
++                break;
++            case 1:
++                band_w = 8;
++                break;
++            case 2:
++                band_w = 4;
++                break;
++            case 3:
++                band_w = 2;
++                break;
++        }
++
++        /* Add "side bars" with cosine characteristic.*/
++        for(f = 0; f < band_w; f++) {
++            uint32_t ampl_main = spectrum[spectrum_i][s];
++            int32_t ampl_mod = get_cos(f * 360 / band_w + 180, 180) + 180;
++            int32_t t = BAR_PER_BAND_CNT * s - band_w / 2 + f;
++            if(t < 0) t = BAR_CNT + t;
++            if(t >= BAR_CNT) t = t - BAR_CNT;
++            r[t] += (ampl_main * ampl_mod) >> 9;
++        }
++    }
++
++    const int32_t amax = 20;
++    int32_t animv = spectrum_i - 0;
++    if(animv > amax) animv = amax;
++#if !LV_DEMO_MUSIC_LARGE
++    uint32_t max_r = 0;
++#endif
++    for(i = 0; i < BAR_CNT; i++) {
++        uint32_t j = (i + bar_rot + rnd_array[bar_ofs % 10]) % BAR_CNT;
++        uint32_t k = (i + bar_rot + rnd_array[(bar_ofs + 1) % 10]) % BAR_CNT;
++        uint32_t v = (r[k] * animv + r[j] * (amax - animv)) / amax;
++        bar_radii[i] = v;
++#if !LV_DEMO_MUSIC_LARGE
++        if(v > max_r) max_r = v;
++#endif
++    }
++
++#if !LV_DEMO_MUSIC_LARGE
++    bar_max_r = max_r;
++#endif
++    bar_cache_spectrum = spectrum;
++    bar_cache_i = spectrum_i;
++    bar_cache_ofs = bar_ofs;
++    bar_cache_rot = bar_rot;
++    bar_cache_valid = true;
++}
++
++#if !LV_DEMO_MUSIC_LARGE
++static void spectrum_invalidate_bars(lv_obj_t * obj, uint32_t radius)
++{
++    lv_area_t obj_coords;
++    lv_obj_get_coords(obj, &obj_coords);
++    int32_t cx = obj_coords.x1 + lv_obj_get_width(obj) / 2;
++    int32_t cy = obj_coords.y1 + lv_obj_get_height(obj) / 2;
++    int32_t r = (int32_t)radius + 2;
++    int32_t x1 = cx - r;
++    int32_t x2 = cx + r;
++    if((x1 % 2) != 0) x1--;
++    if((x2 % 2) == 0) x2++;
++    lv_area_t dirty;
++    dirty.x1 = x1;
++    dirty.x2 = x2;
++    dirty.y1 = cy - r;
++    dirty.y2 = cy + r;
++    lv_obj_invalidate_area(obj, &dirty);
++}
++#endif
++
+ static void spectrum_draw_event_cb(lv_event_t * e)
+ {
      lv_event_code_t code = lv_event_get_code(e);
  
      if(code == LV_EVENT_REFR_EXT_DRAW_SIZE) {
@@ -32,3 +177,104 @@
  #if LV_DEMO_MUSIC_LANDSCAPE
          lv_event_set_ext_draw_size(e, music_width);
  #else
+@@ -816,58 +946,21 @@
+         lv_draw_triangle_dsc_init(&draw_dsc);
+         draw_dsc.opa = LV_OPA_COVER;
+ 
+-        uint16_t r[64];
+-        uint32_t i;
+-
+-        for(i = 0; i < BAR_CNT; i++) {
+-            r[i] = BAR_REST_RADIUS;
+-        }
+-
+-        uint32_t s;
+-        for(s = 0; s < 4; s++) {
+-            uint32_t f;
+-            uint32_t band_w = 0;    /*Real number of bars in this band.*/
+-            switch(s) {
+-                case 0:
+-                    band_w = 20;
+-                    break;
+-                case 1:
+-                    band_w = 8;
+-                    break;
+-                case 2:
+-                    band_w = 4;
+-                    break;
+-                case 3:
+-                    band_w = 2;
+-                    break;
+-            }
+-
+-            /* Add "side bars" with cosine characteristic.*/
+-            for(f = 0; f < band_w; f++) {
+-                uint32_t ampl_main = spectrum[spectrum_i][s];
+-                int32_t ampl_mod = get_cos(f * 360 / band_w + 180, 180) + 180;
+-                int32_t t = BAR_PER_BAND_CNT * s - band_w / 2 + f;
+-                if(t < 0) t = BAR_CNT + t;
+-                if(t >= BAR_CNT) t = t - BAR_CNT;
+-                r[t] += (ampl_main * ampl_mod) >> 9;
+-            }
++        if(!start_anim) {
++            spectrum_update_radii();
+         }
+ 
+-        const int32_t amax = 20;
+-        int32_t animv = spectrum_i - 0;
+-        if(animv > amax) animv = amax;
++        uint32_t i;
+         for(i = 0; i < BAR_CNT; i++) {
+             uint32_t deg_space = 1;
+             uint32_t deg = i * DEG_STEP + 90;
+-            uint32_t j = (i + bar_rot + rnd_array[bar_ofs % 10]) % BAR_CNT;
+-            uint32_t k = (i + bar_rot + rnd_array[(bar_ofs + 1) % 10]) % BAR_CNT;
+ 
+             uint32_t v;
+             if(start_anim) {
+                 v = BAR_REST_RADIUS + start_anim_values[i];
+             }
+             else {
+-                v = (r[k] * animv + r[j] * (amax - animv)) / amax;
++                v = bar_radii[i];
+             }
+ 
+             if(v < BAR_COLOR1_STOP) draw_dsc.color = BAR_COLOR1;
+@@ -916,7 +1009,6 @@
+     }
+ 
+     spectrum_i = v;
+-    lv_obj_invalidate(obj);
+ 
+     static uint32_t bass_cnt = 0;
+     static int32_t last_bass = -1000;
+@@ -933,6 +1025,19 @@
+     }
+     if(spectrum[spectrum_i][0] < 4) bar_rot += dir;
+ 
++    spectrum_update_radii();
++#if LV_DEMO_MUSIC_LARGE
++    lv_obj_invalidate(obj);
++#else
++    if(bar_prev_max_r == 0) {
++        lv_obj_invalidate(obj);
++    }
++    else {
++        spectrum_invalidate_bars(obj, LV_MAX(bar_prev_max_r, bar_max_r));
++    }
++    bar_prev_max_r = bar_max_r;
++#endif
++
+     lv_image_set_scale(album_image_obj, LV_SCALE_NONE + spectrum[spectrum_i][0]);
+ }
+ 
+@@ -1030,6 +1135,9 @@
+ {
+     LV_UNUSED(t);
+     start_anim = false;
++#if !LV_DEMO_MUSIC_LARGE
++    bar_prev_max_r = 0;
++#endif
+     lv_obj_refresh_ext_draw_size(spectrum_obj);
+ }
+ 
