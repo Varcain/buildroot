@@ -1,0 +1,56 @@
+--- a/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.c
++++ b/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.c
+@@ -1193,7 +1193,16 @@ static void LV_ATTRIBUTE_FAST_MEM argb8888_image_blend(lv_draw_sw_blend_image_ds
+             if(LV_RESULT_INVALID == LV_DRAW_SW_ARGB8888_BLEND_NORMAL_TO_RGB565(dsc)) {
+                 for(y = 0; y < h; y++) {
+                     for(dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x += 4) {
+-                        dest_buf_u16[dest_x] = lv_color_24_16_mix(&src_buf_u8[src_x], dest_buf_u16[dest_x], src_buf_u8[src_x + 3]);
++                        uint8_t a = src_buf_u8[src_x + 3];
++                        if(a == 0) continue;
++                        if(a == 255) {
++                            dest_buf_u16[dest_x] = ((src_buf_u8[src_x + 2] & 0xF8) << 8) +
++                                                   ((src_buf_u8[src_x + 1] & 0xFC) << 3) +
++                                                   ((src_buf_u8[src_x + 0] & 0xF8) >> 3);
++                        }
++                        else {
++                            dest_buf_u16[dest_x] = lv_color_24_16_mix(&src_buf_u8[src_x], dest_buf_u16[dest_x], a);
++                        }
+                     }
+                     dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
+                     src_buf_u8 += src_stride;
+@@ -1204,8 +1213,9 @@ static void LV_ATTRIBUTE_FAST_MEM argb8888_image_blend(lv_draw_sw_blend_image_ds
+             if(LV_RESULT_INVALID == LV_DRAW_SW_ARGB8888_BLEND_NORMAL_TO_RGB565_WITH_OPA(dsc)) {
+                 for(y = 0; y < h; y++) {
+                     for(dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x += 4) {
+-                        dest_buf_u16[dest_x] = lv_color_24_16_mix(&src_buf_u8[src_x], dest_buf_u16[dest_x], LV_OPA_MIX2(src_buf_u8[src_x + 3],
+-                                                                                                                        opa));
++                        uint8_t a = src_buf_u8[src_x + 3];
++                        if(a == 0) continue;
++                        dest_buf_u16[dest_x] = lv_color_24_16_mix(&src_buf_u8[src_x], dest_buf_u16[dest_x], LV_OPA_MIX2(a, opa));
+                     }
+                     dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
+                     src_buf_u8 += src_stride;
+@@ -1216,8 +1226,10 @@ static void LV_ATTRIBUTE_FAST_MEM argb8888_image_blend(lv_draw_sw_blend_image_ds
+             if(LV_RESULT_INVALID == LV_DRAW_SW_ARGB8888_BLEND_NORMAL_TO_RGB565_WITH_MASK(dsc)) {
+                 for(y = 0; y < h; y++) {
+                     for(dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x += 4) {
++                        uint8_t a = src_buf_u8[src_x + 3];
++                        if(a == 0) continue;
+                         dest_buf_u16[dest_x] = lv_color_24_16_mix(&src_buf_u8[src_x], dest_buf_u16[dest_x],
+-                                                                  LV_OPA_MIX2(src_buf_u8[src_x + 3], mask_buf[dest_x]));
++                                                                  LV_OPA_MIX2(a, mask_buf[dest_x]));
+                     }
+                     dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
+                     src_buf_u8 += src_stride;
+@@ -1229,8 +1241,10 @@ static void LV_ATTRIBUTE_FAST_MEM argb8888_image_blend(lv_draw_sw_blend_image_ds
+             if(LV_RESULT_INVALID == LV_DRAW_SW_ARGB8888_BLEND_NORMAL_TO_RGB565_MIX_MASK_OPA(dsc)) {
+                 for(y = 0; y < h; y++) {
+                     for(dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x += 4) {
++                        uint8_t a = src_buf_u8[src_x + 3];
++                        if(a == 0) continue;
+                         dest_buf_u16[dest_x] = lv_color_24_16_mix(&src_buf_u8[src_x], dest_buf_u16[dest_x],
+-                                                                  LV_OPA_MIX3(src_buf_u8[src_x + 3], mask_buf[dest_x], opa));
++                                                                  LV_OPA_MIX3(a, mask_buf[dest_x], opa));
+                     }
+                     dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
+                     src_buf_u8 += src_stride;

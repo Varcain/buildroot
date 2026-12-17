@@ -47,6 +47,9 @@ define OVERTOS_LVBENCH_BUILD_CMDS
 	# before-patch pattern so rebuilds never double-apply.
 	cp $(OVERTOS_LVBENCH_SITE)/src/draw/sw/lv_draw_sw_transform.c $(@D)/src/draw/sw/
 	patch -d $(@D) -p1 < $(OVERTOS_LVBENCH_PKGDIR)/src/transform-argb8888-fast-scale.patch
+	# Skip destination read-modify-write for alpha == 0 pixels in ARGB8888->RGB565 blend.
+	cp $(OVERTOS_LVBENCH_SITE)/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.c $(@D)/src/draw/sw/blend/
+	patch -d $(@D) -p1 < $(OVERTOS_LVBENCH_PKGDIR)/src/argb8888-skip-transp.patch
 	$(MAKE) -C $(@D) -f Makefile.lvbench $(TARGET_CONFIGURE_OPTS) LVGL_DIR=$(@D) \
 		LXP_UAPI_DIR=$(OVERTOS_LVBENCH_LXP_UAPI)
 endef
