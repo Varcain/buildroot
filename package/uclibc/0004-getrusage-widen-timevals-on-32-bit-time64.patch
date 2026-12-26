@@ -1,0 +1,38 @@
+Subject: [PATCH] getrusage: widen timevals on 32-bit time64
+
+The kernel still writes four signed 32-bit words for the two timevals.
+Place them just before ru_maxrss so the remaining counters land in
+their final positions. Save all four words before widening the fields
+because the output overlaps the kernel timevals.
+
+Upstream: Not yet submitted
+---
+--- a/libc/sysdeps/linux/common/getrusage.c
++++ b/libc/sysdeps/linux/common/getrusage.c
+@@ -11,3 +11,26 @@
+ #include <wait.h>
+ #include <sys/resource.h>
++
++#if defined(__UCLIBC_USE_TIME64__) && __WORDSIZE == 32
++#include <stddef.h>
++#include <string.h>
++
++int getrusage(__rusage_who_t who, struct rusage *usage)
++{
++	__S32_TYPE times[4];
++	char *raw = usage ? (char *)usage + offsetof(struct rusage, ru_maxrss)
++			    - sizeof(times) : NULL;
++	int ret = INLINE_SYSCALL(getrusage, 2, who, raw);
++
++	if (ret == 0 && usage) {
++		memcpy(times, raw, sizeof(times));
++		usage->ru_utime.tv_sec = times[0];
++		usage->ru_utime.tv_usec = times[1];
++		usage->ru_stime.tv_sec = times[2];
++		usage->ru_stime.tv_usec = times[3];
++	}
++	return ret;
++}
++#else
+ _syscall2(int, getrusage, __rusage_who_t, who, struct rusage *, usage)
++#endif
