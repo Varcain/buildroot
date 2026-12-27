@@ -167,14 +167,12 @@ int main(int argc, char **argv)
 	}
 
 	if (!strcmp(mode, "elf")) {
-		char *av[2] = {"/etc/passwd", 0};
+		char *av[2] = {"/usr/libexec/kstress-nonelf", 0};
 
 		W("[kstress] elf: execve a non-ELF file must be rejected, not crash the kernel\n");
 		errno = 0;
-		execve("/etc/passwd", av, environ); /* a text file: no ELF magic, no #! */
-		/* If execve RETURNS it rejected the load cleanly (-ENOEXEC → PASS here). On a personality
-		 * that tears the caller down instead, we never reach this and the driver just sees a
-		 * non-zero $? for `kstress elf` — either way the loader refused it and the kernel lives. */
+		execve(av[0], av, environ);
+		/* execve must return to this caller with errno set to ENOEXEC. */
 		int ok = (errno == ENOEXEC);
 		W(ok ? "[kstress] elf: PASS\n" : "[kstress] elf: FAIL\n");
 		return ok ? 0 : 1;
