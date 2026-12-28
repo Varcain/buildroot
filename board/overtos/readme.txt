@@ -28,6 +28,26 @@ contains Lua 5.4, readline, LuaSocket, LuaDBI/SQLite, LuaFileSystem, cjson and
 argparse. lua-ove-process supplies posix_spawnp/wait/kill/nice control without
 the fork() dependency that makes upstream LuaPOSIX unsuitable for NOMMU.
 
+From a root console or SSH shell, run ove-guest for an interactive shell
+or pass a command to Hush:
+
+  ove-guest -c 'id; pwd; ulimit -Sd; ulimit -Hd'
+
+The guest account has a locked password and /bin/false as its login shell.
+Root login and services are unchanged. The launcher starts /bin/sh in
+/home/guest with UID 1000 and GID 1001 (also its only supplementary group).
+The launcher refuses to start a shell or command if it cannot verify this
+identity, including on older firmware that leaves the session running as root.
+Only TERM carries over from the root environment. Exit returns to the
+calling root shell with the guest shell's status. Keep control of the
+terminal.
+
+Before dropping privilege the launcher sets both DATA limits to 512 KiB,
+the small class on the default AN500 mixed layout. Guest descendants
+cannot raise the hard limit. Future pool requests round up to a configured
+class size. Existing pools and vfork reservations are unchanged. This
+provides neither a byte quota nor cross-user isolation.
+
 Three equivalent stress drivers are installed for cross-engine comparisons:
 
   /usr/libexec/ove-hammer-shell [seconds]

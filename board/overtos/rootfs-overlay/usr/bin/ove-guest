@@ -1,0 +1,14 @@
+#!/bin/sh
+
+ulimit -d 512 || exit 1
+cd /home/guest || exit 1
+exec /usr/bin/setuidgid guest /usr/bin/env -i \
+    HOME=/home/guest USER=guest LOGNAME=guest SHELL=/bin/sh \
+    PATH=/bin:/usr/bin TERM="${TERM:-vt100}" /bin/sh -c '
+    if identity=$(/usr/bin/id) &&
+        [ "$identity" = "uid=1000(guest) gid=1001(guest) groups=1001(guest)" ]; then
+        exec /bin/sh "$@"
+    fi
+    echo "ove-guest: cannot verify guest identity" >&2
+    exit 1
+' ove-guest "$@"
