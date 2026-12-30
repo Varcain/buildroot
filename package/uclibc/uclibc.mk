@@ -327,6 +327,21 @@ define UCLIBC_THREAD_CONFIG
 endef
 endif
 
+ifeq ($(BR2_arm)$(BR2_BINFMT_FDPIC)$(BR2_PTHREADS),yyy)
+# Replace only the two untimed cases in pthread_mutex_timedlock. Check the
+# entire LinuxThreads source file before relying on its 1.0.58 line numbers.
+UCLIBC_MUTEX_SHA256 = 3c9a559edf085aa5f84b283ac406041f522c13210117ee82c16506e0cd0edca1
+define UCLIBC_FIX_MUTEX_TIMEDLOCK
+	cd $(@D)/libpthread/linuxthreads && \
+		echo "$(UCLIBC_MUTEX_SHA256)  mutex.c" | sha256sum -c - && \
+		(head -n 137 mutex.c && \
+		 cat $(TOPDIR)/$(UCLIBC_PKGDIR)/mutex-timedlock.inc && \
+		 tail -n +151 mutex.c) > mutex.c.new && \
+		mv mutex.c.new mutex.c
+endef
+UCLIBC_POST_PATCH_HOOKS += UCLIBC_FIX_MUTEX_TIMEDLOCK
+endif
+
 #
 # Thread debug
 #
